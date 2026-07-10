@@ -1,0 +1,26 @@
+# Cartelle di build
+Debug/
+Release/
+build/
+
+# File compilati STM32
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+*.su
+
+# File temporanei
+*.log
+*.tmp
+
+# Metadata workspace Eclipse/STM32CubeIDE
+.metadata/
+RemoteSystemsTempFiles/
+
+# File sistema operativo
+.DS_Store
+Thumbs.db
