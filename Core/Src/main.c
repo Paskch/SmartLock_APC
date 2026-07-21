@@ -31,11 +31,22 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define SERVO_STOP        1500
-#define SERVO_OPEN_SPEED  1900
-#define SERVO_CLOSE_SPEED 1100
 
-#define SERVO_MOVE_TIME_MS 700
+/* Valore PWM che mantiene il servo fermo */
+#define SERVO_STOP         1500
+
+/* Valore PWM per il movimento di apertura */
+#define SERVO_OPEN_SPEED   1900
+
+/* Valore PWM per il movimento di chiusura */
+#define SERVO_CLOSE_SPEED  1100
+
+/* Durata del movimento del servo in millisecondi */
+#define SERVO_MOVE_TIME_MS 200
+
+/* Soglia oltre la quale viene rilevata luce nella scatola */
+#define LDR_ALARM_THRESHOLD 1000
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -51,10 +62,34 @@ I2C_HandleTypeDef hi2c1;
 TIM_HandleTypeDef htim4;
 
 /* USER CODE BEGIN PV */
+
+/* Stato della serratura: 0 = chiusa, 1 = aperta */
 uint8_t lock_open = 0;
 
+/* Stato del pulsante alla lettura precedente */
 GPIO_PinState last_button_state = GPIO_PIN_RESET;
+
+/* Istante dell'ultima pressione valida, usato per il debounce */
 uint32_t last_button_time = 0;
+
+/* Valore letto dal fotoresistore: da 0 a 4095 */
+volatile uint32_t ldr_value = 0;
+
+/* Stato attuale del buzzer */
+GPIO_PinState buzzer_state = GPIO_PIN_RESET;
+
+/* Istante dell'ultimo cambio di stato del buzzer */
+uint32_t last_buzzer_toggle = 0;
+
+/* Indica se il display OLED è stato rilevato */
+volatile uint8_t oled_found = 0;
+
+/*
+ * Indirizzo I2C del display.
+ * HAL utilizza l'indirizzo spostato di un bit.
+ */
+uint16_t oled_i2c_address = (0x3C << 1);
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -69,6 +104,389 @@ static void MX_TIM4_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+/*
+ * Test del servo:
+ * a ogni pressione del pulsante USER alterna
+ * apertura e chiusura della serratura.
+ */
+static void Test_Servo(void)
+{
+    /* Legge lo stato attuale del pulsante USER */
+    GPIO_PinState current_button_state =
+        HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin);
+
+    /*
+     * Rileva il fronte di pressione:
+     * pulsante prima rilasciato e ora premuto.
+     */
+    if ((current_button_state == GPIO_PIN_SET) &&
+        (last_button_state == GPIO_PIN_RESET))
+    {
+        /* Debounce: ignora pressioni distanti meno di 200 ms */
+        if ((HAL_GetTick() - last_button_time) > 200)
+        {
+            /* Memorizza l'istante dell'ultima pressione valida */
+            last_button_time = HAL_GetTick();
+
+            if (lock_open == 0)
+            {
+                /* Avvia la rotazione nel verso di apertura */
+                __HAL_TIM_SET_COMPARE(
+                    &htim4,
+                    TIM_CHANNEL_1,
+                    SERVO_OPEN_SPEED
+                );
+
+                /* Mantiene il servo in movimento per il tempo stabilito */
+                HAL_Delay(SERVO_MOVE_TIME_MS);
+
+                /* Ferma il servo */
+                __HAL_TIM_SET_COMPARE(
+                    &htim4,
+                    TIM_CHANNEL_1,
+                    SERVO_STOP
+                );
+
+                /* Aggiorna lo stato della serratura: aperta */
+                lock_open = 1;
+
+                /* Spegne il LED rosso */
+                HAL_GPIO_WritePin(
+                    LD10_GPIO_Port,
+                    LD10_Pin,
+                    GPIO_PIN_RESET
+                );
+
+                /* Accende il LED verde */
+                HAL_GPIO_WritePin(
+                    LD6_GPIO_Port,
+                    LD6_Pin,
+                    GPIO_PIN_SET
+                );
+            }
+            else
+            {
+                /* Avvia la rotazione nel verso di chiusura */
+                __HAL_TIM_SET_COMPARE(
+                    &htim4,
+                    TIM_CHANNEL_1,
+                    SERVO_CLOSE_SPEED
+                );
+
+                /* Mantiene il servo in movimento per il tempo stabilito */
+                HAL_Delay(SERVO_MOVE_TIME_MS);
+
+                /* Ferma il servo */
+                __HAL_TIM_SET_COMPARE(
+                    &htim4,
+                    TIM_CHANNEL_1,
+                    SERVO_STOP
+                );
+
+                /* Aggiorna lo stato della serratura: chiusa */
+                lock_open = 0;
+
+                /* Accende il LED rosso */
+                HAL_GPIO_WritePin(
+                    LD10_GPIO_Port,
+                    LD10_Pin,
+                    GPIO_PIN_SET
+                );
+
+                /* Spegne il LED verde */
+                HAL_GPIO_WritePin(
+                    LD6_GPIO_Port,
+                    LD6_Pin,
+                    GPIO_PIN_RESET
+                );
+            }
+        }
+    }
+
+    /* Salva lo stato del pulsante per la prossima lettura */
+    last_button_state = current_button_state;
+}
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+/*
+ * Test del buzzer:
+ * rimane acceso per mezzo secondo e spento per mezzo secondo.
+ */
+static void Test_Buzzer(void)
+{
+    /* Accende il buzzer */
+    HAL_GPIO_WritePin(
+        BUZZER_GPIO_Port,
+        BUZZER_Pin,
+        GPIO_PIN_SET
+    );
+
+    HAL_Delay(500);
+
+    /* Spegne il buzzer */
+    HAL_GPIO_WritePin(
+        BUZZER_GPIO_Port,
+        BUZZER_Pin,
+        GPIO_PIN_RESET
+    );
+
+    HAL_Delay(500);
+}
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+/*
+ * Test fotoresistore e buzzer:
+ * se viene rilevata luce, il buzzer suona a intermittenza.
+ */
+static void Test_Photoresistor(void)
+{
+    /* Avvia una conversione ADC */
+    HAL_ADC_Start(&hadc1);
+
+    /* Attende il completamento della conversione */
+    if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK)
+    {
+        /* Legge il valore del fotoresistore */
+        ldr_value = HAL_ADC_GetValue(&hadc1);
+    }
+
+    /* Ferma l'ADC */
+    HAL_ADC_Stop(&hadc1);
+
+    if (ldr_value > LDR_ALARM_THRESHOLD)
+    {
+        /*
+         * Con luce rilevata, cambia lo stato del buzzer
+         * ogni 500 millisecondi.
+         */
+        if ((HAL_GetTick() - last_buzzer_toggle) >= 500)
+        {
+            last_buzzer_toggle = HAL_GetTick();
+
+            if (buzzer_state == GPIO_PIN_RESET)
+            {
+                buzzer_state = GPIO_PIN_SET;
+            }
+            else
+            {
+                buzzer_state = GPIO_PIN_RESET;
+            }
+
+            HAL_GPIO_WritePin(
+                BUZZER_GPIO_Port,
+                BUZZER_Pin,
+                buzzer_state
+            );
+        }
+    }
+    else
+    {
+        /* Al buio il buzzer rimane spento */
+        buzzer_state = GPIO_PIN_RESET;
+
+        HAL_GPIO_WritePin(
+            BUZZER_GPIO_Port,
+            BUZZER_Pin,
+            GPIO_PIN_RESET
+        );
+    }
+
+    /* Piccola pausa tra due letture */
+    HAL_Delay(20);
+}
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+/*
+ * Cerca il display agli indirizzi I2C normalmente
+ * utilizzati dai moduli SSD1306: 0x3C e 0x3D.
+ */
+static uint8_t OLED_Detect(void)
+{
+    uint8_t address;
+
+    for (address = 0x3C; address <= 0x3D; address++)
+    {
+        if (HAL_I2C_IsDeviceReady(
+                &hi2c1,
+                address << 1,
+                3,
+                100
+            ) == HAL_OK)
+        {
+            oled_i2c_address = address << 1;
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+
+/*
+ * Invia un comando al controller SSD1306.
+ */
+static void OLED_WriteCommand(uint8_t command)
+{
+    uint8_t data[2];
+
+    /*
+     * 0x00 indica che il byte successivo
+     * deve essere interpretato come comando.
+     */
+    data[0] = 0x00;
+    data[1] = command;
+
+    HAL_I2C_Master_Transmit(
+        &hi2c1,
+        oled_i2c_address,
+        data,
+        2,
+        100
+    );
+}
+
+
+/*
+ * Inizializza un display SSD1306 da 128 × 64 pixel.
+ */
+static void OLED_Init(void)
+{
+    /* Display spento durante la configurazione */
+    OLED_WriteCommand(0xAE);
+
+    /* Modalità di indirizzamento per pagine */
+    OLED_WriteCommand(0x20);
+    OLED_WriteCommand(0x02);
+
+    /* Orientamento dello schermo */
+    OLED_WriteCommand(0xA1);
+    OLED_WriteCommand(0xC8);
+
+    /* Linea iniziale e offset verticale */
+    OLED_WriteCommand(0x40);
+    OLED_WriteCommand(0xD3);
+    OLED_WriteCommand(0x00);
+
+    /* Multiplex per display alto 64 pixel */
+    OLED_WriteCommand(0xA8);
+    OLED_WriteCommand(0x3F);
+
+    /* Frequenza interna del display */
+    OLED_WriteCommand(0xD5);
+    OLED_WriteCommand(0x80);
+
+    /* Configurazione dei pin COM */
+    OLED_WriteCommand(0xDA);
+    OLED_WriteCommand(0x12);
+
+    /* Contrasto */
+    OLED_WriteCommand(0x81);
+    OLED_WriteCommand(0x7F);
+
+    /* Periodo di pre-carica */
+    OLED_WriteCommand(0xD9);
+    OLED_WriteCommand(0xF1);
+
+    /* Livello VCOM */
+    OLED_WriteCommand(0xDB);
+    OLED_WriteCommand(0x40);
+
+    /* Abilita il charge pump interno */
+    OLED_WriteCommand(0x8D);
+    OLED_WriteCommand(0x14);
+
+    /* Visualizza il contenuto della RAM */
+    OLED_WriteCommand(0xA4);
+
+    /* Modalità normale: pixel acceso = bianco */
+    OLED_WriteCommand(0xA6);
+
+    /* Accende il display */
+    OLED_WriteCommand(0xAF);
+}
+
+
+/*
+ * Riempie tutto lo schermo con un determinato motivo.
+ *
+ * 0x00 = schermo spento
+ * 0xFF = tutti i pixel accesi
+ * 0xAA = righe alternate
+ */
+static void OLED_Fill(uint8_t pattern)
+{
+    uint8_t page;
+    uint16_t column;
+    uint8_t data[129];
+
+    /*
+     * 0x40 indica che i byte successivi
+     * rappresentano dati grafici.
+     */
+    data[0] = 0x40;
+
+    for (column = 1; column < 129; column++)
+    {
+        data[column] = pattern;
+    }
+
+    /* Il display 128 × 64 è diviso in 8 pagine */
+    for (page = 0; page < 8; page++)
+    {
+        /* Seleziona la pagina */
+        OLED_WriteCommand(0xB0 + page);
+
+        /* Colonna iniziale */
+        OLED_WriteCommand(0x00);
+        OLED_WriteCommand(0x10);
+
+        /* Invia i 128 byte della pagina */
+        HAL_I2C_Master_Transmit(
+            &hi2c1,
+            oled_i2c_address,
+            data,
+            129,
+            100
+        );
+    }
+}
+
+
+/*
+ * Test del display OLED.
+ */
+static void Test_OLED(void)
+{
+    /* Attende l'accensione completa del display */
+    HAL_Delay(100);
+
+    if (OLED_Detect())
+    {
+        oled_found = 1;
+
+        OLED_Init();
+
+        /* Mostra righe alternate sul display */
+        OLED_Fill(0xFF);
+    }
+    else
+    {
+        oled_found = 0;
+    }
+}
 
 /* USER CODE END 0 */
 
@@ -104,7 +522,29 @@ int main(void)
   MX_ADC1_Init();
   MX_I2C1_Init();
   MX_TIM4_Init();
+
   /* USER CODE BEGIN 2 */
+
+  /*
+   * Calibrazione dell'ADC per migliorare la precisione
+   * delle misurazioni del fotoresistore.
+   */
+  if (HAL_ADCEx_Calibration_Start(
+          &hadc1,
+          ADC_SINGLE_ENDED
+      ) != HAL_OK)
+  {
+      Error_Handler();
+  }
+
+
+  /*
+   * Cerca, inizializza e testa il display OLED.
+   */
+  Test_OLED();
+
+
+
   /*
    * Avvio il PWM sul canale TIM4_CH1.
    * Questo serve per mandare il segnale di controllo al servo.
@@ -138,93 +578,12 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  /*
-	     * Leggo lo stato attuale del pulsante USER.
-	     */
-	    GPIO_PinState current_button_state = HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin);
+	  //Test_Servo();
+	  //Test_Buzzer();
+	  //Test_Photoresistor();
 
-	    /*
-	     * Rilevo il fronte di pressione:
-	     * prima non premuto, ora premuto.
-	     */
-	    if ((current_button_state == GPIO_PIN_SET) &&
-	        (last_button_state == GPIO_PIN_RESET))
-	    {
-	      /*
-	       * Debounce software:
-	       * evita che una singola pressione venga letta più volte.
-	       */
-	      if ((HAL_GetTick() - last_button_time) > 200)
-	      {
-	        last_button_time = HAL_GetTick();
-
-	        if (lock_open == 0)
-	        {
-	          /*
-	           * Cassaforte attualmente chiusa.
-	           * Faccio girare il servo nel verso di apertura.
-	           */
-	          __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, SERVO_OPEN_SPEED);
-
-	          /*
-	           * Aspetto il tempo necessario per muovere la levetta.
-	           */
-	          HAL_Delay(SERVO_MOVE_TIME_MS);
-
-	          /*
-	           * Fermo il servo.
-	           */
-	          __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, SERVO_STOP);
-
-	          /*
-	           * Aggiorno stato logico.
-	           */
-	          lock_open = 1;
-
-	          /*
-	           * LED verde acceso, rosso spento.
-	           */
-	          HAL_GPIO_WritePin(LD10_GPIO_Port, LD10_Pin, GPIO_PIN_RESET);
-	          HAL_GPIO_WritePin(LD6_GPIO_Port, LD6_Pin, GPIO_PIN_SET);
-	        }
-	        else
-	        {
-	          /*
-	           * Cassaforte attualmente aperta.
-	           * Faccio girare il servo nel verso di chiusura.
-	           */
-	          __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, SERVO_CLOSE_SPEED);
-
-	          /*
-	           * Aspetto il tempo necessario per riportare la levetta indietro.
-	           */
-	          HAL_Delay(SERVO_MOVE_TIME_MS);
-
-	          /*
-	           * Fermo il servo.
-	           */
-	          __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, SERVO_STOP);
-
-	          /*
-	           * Aggiorno stato logico.
-	           */
-	          lock_open = 0;
-
-	          /*
-	           * LED rosso acceso, verde spento.
-	           */
-	          HAL_GPIO_WritePin(LD10_GPIO_Port, LD10_Pin, GPIO_PIN_SET);
-	          HAL_GPIO_WritePin(LD6_GPIO_Port, LD6_Pin, GPIO_PIN_RESET);
-	        }
-	      }
-	    }
-
-	    /*
-	     * Salvo lo stato precedente del pulsante.
-	     */
-	    last_button_state = current_button_state;
   }
-  /* USER CODE END 3 */
+    /* USER CODE END 3 */
 }
 
 /**
