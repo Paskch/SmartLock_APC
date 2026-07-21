@@ -21,7 +21,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "ssd1306.h"
+#include "ssd1306_fonts.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -488,6 +489,56 @@ static void Test_OLED(void)
     }
 }
 
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+/*
+ * Test del display OLED tramite la libreria SSD1306.
+ */
+static void Test_OLED_Library(void)
+{
+    /* Attende la stabilizzazione del display */
+    HAL_Delay(100);
+
+    /* Inizializza il display OLED */
+    ssd1306_Init();
+
+    /* Cancella il buffer grafico */
+    ssd1306_Fill(Black);
+
+    /* Scrive il titolo */
+    ssd1306_SetCursor(25, 2);
+    ssd1306_WriteString(
+        "SMART LOCK",
+        Font_7x10,
+        White
+    );
+
+    /* Scrive la richiesta del PIN */
+    ssd1306_SetCursor(19, 20);
+    ssd1306_WriteString(
+        "INSERISCI PIN",
+        Font_7x10,
+        White
+    );
+
+    /* Visualizza un PIN di prova */
+    ssd1306_SetCursor(42, 38);
+    ssd1306_WriteString(
+        "0000",
+        Font_11x18,
+        White
+    );
+
+    /* Trasferisce il buffer grafico sul display */
+    ssd1306_UpdateScreen();
+}
+
+
 /* USER CODE END 0 */
 
 /**
@@ -539,9 +590,9 @@ int main(void)
 
 
   /*
-   * Cerca, inizializza e testa il display OLED.
+   * Test del display tramite la libreria SSD1306.
    */
-  Test_OLED();
+  Test_OLED_Library();
 
 
 
