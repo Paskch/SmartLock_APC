@@ -79,6 +79,8 @@ void Error_Handler(void);
 #define ENC_CLK_GPIO_Port GPIOC
 #define ENC_DT_Pin GPIO_PIN_2
 #define ENC_DT_GPIO_Port GPIOC
+#define ENC_SW_Pin GPIO_PIN_3
+#define ENC_SW_GPIO_Port GPIOC
 #define B1_Pin GPIO_PIN_0
 #define B1_GPIO_Port GPIOA
 #define SPI1_SCK_Pin GPIO_PIN_5

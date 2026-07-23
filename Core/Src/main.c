@@ -64,6 +64,8 @@ TIM_HandleTypeDef htim4;
 
 /* USER CODE BEGIN PV */
 
+/*---------------------------------------------- TEST SERVO ----------------------------------------------*/
+
 /* Stato della serratura: 0 = chiusa, 1 = aperta */
 uint8_t lock_open = 0;
 
@@ -72,6 +74,9 @@ GPIO_PinState last_button_state = GPIO_PIN_RESET;
 
 /* Istante dell'ultima pressione valida, usato per il debounce */
 uint32_t last_button_time = 0;
+
+
+/*-------------------------------------- TEST FOTORESISTORE E BUZZER -------------------------------------*/
 
 /* Valore letto dal fotoresistore: da 0 a 4095 */
 volatile uint32_t ldr_value = 0;
@@ -82,14 +87,44 @@ GPIO_PinState buzzer_state = GPIO_PIN_RESET;
 /* Istante dell'ultimo cambio di stato del buzzer */
 uint32_t last_buzzer_toggle = 0;
 
-/* Indica se il display OLED è stato rilevato */
-volatile uint8_t oled_found = 0;
+
+/*--------------------------------------- TEST ROTAZIONE ENCODER ----------------------------------------*/
+
+/* Valore selezionato tramite encoder: da 0 a 9 */
+int8_t encoder_value = 0;
 
 /*
- * Indirizzo I2C del display.
- * HAL utilizza l'indirizzo spostato di un bit.
+ * Stato precedente dei due segnali dell'encoder.
+ * Bit 1 = CLK, bit 0 = DT.
  */
-uint16_t oled_i2c_address = (0x3C << 1);
+uint8_t encoder_previous_state = 0;
+
+/*
+ * Accumula le transizioni valide.
+ * Una rotazione completa richiede quattro transizioni.
+ */
+int8_t encoder_transition_count = 0;
+
+
+/*------------------------------------- TEST PULSANTE SW ENCODER ----------------------------------------*/
+
+/* Stato precedente del pulsante SW dell'encoder */
+GPIO_PinState encoder_last_sw_state = GPIO_PIN_SET;
+
+/* Istante dell'ultima pressione valida di SW */
+uint32_t encoder_last_sw_time = 0;
+
+
+/*------------------------------------------ TEST INSERIMENTO PIN ---------------------------------------*/
+
+/* Cifre del PIN inserite tramite encoder */
+uint8_t entered_pin[4] = {0, 0, 0, 0};
+
+/* Posizione della cifra attualmente selezionata: da 0 a 3 */
+uint8_t pin_position = 0;
+
+/* Indica che tutte le quattro cifre sono state confermate */
+uint8_t pin_complete = 0;
 
 /* USER CODE END PV */
 
@@ -306,193 +341,9 @@ static void Test_Photoresistor(void)
 
 
 
-/*--------------------------------------------------------------------------------------------------------*/
-
-
-
-/*
- * Cerca il display agli indirizzi I2C normalmente
- * utilizzati dai moduli SSD1306: 0x3C e 0x3D.
- */
-static uint8_t OLED_Detect(void)
-{
-    uint8_t address;
-
-    for (address = 0x3C; address <= 0x3D; address++)
-    {
-        if (HAL_I2C_IsDeviceReady(
-                &hi2c1,
-                address << 1,
-                3,
-                100
-            ) == HAL_OK)
-        {
-            oled_i2c_address = address << 1;
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
-
-/*
- * Invia un comando al controller SSD1306.
- */
-static void OLED_WriteCommand(uint8_t command)
-{
-    uint8_t data[2];
-
-    /*
-     * 0x00 indica che il byte successivo
-     * deve essere interpretato come comando.
-     */
-    data[0] = 0x00;
-    data[1] = command;
-
-    HAL_I2C_Master_Transmit(
-        &hi2c1,
-        oled_i2c_address,
-        data,
-        2,
-        100
-    );
-}
-
-
-/*
- * Inizializza un display SSD1306 da 128 × 64 pixel.
- */
-static void OLED_Init(void)
-{
-    /* Display spento durante la configurazione */
-    OLED_WriteCommand(0xAE);
-
-    /* Modalità di indirizzamento per pagine */
-    OLED_WriteCommand(0x20);
-    OLED_WriteCommand(0x02);
-
-    /* Orientamento dello schermo */
-    OLED_WriteCommand(0xA1);
-    OLED_WriteCommand(0xC8);
-
-    /* Linea iniziale e offset verticale */
-    OLED_WriteCommand(0x40);
-    OLED_WriteCommand(0xD3);
-    OLED_WriteCommand(0x00);
-
-    /* Multiplex per display alto 64 pixel */
-    OLED_WriteCommand(0xA8);
-    OLED_WriteCommand(0x3F);
-
-    /* Frequenza interna del display */
-    OLED_WriteCommand(0xD5);
-    OLED_WriteCommand(0x80);
-
-    /* Configurazione dei pin COM */
-    OLED_WriteCommand(0xDA);
-    OLED_WriteCommand(0x12);
-
-    /* Contrasto */
-    OLED_WriteCommand(0x81);
-    OLED_WriteCommand(0x7F);
-
-    /* Periodo di pre-carica */
-    OLED_WriteCommand(0xD9);
-    OLED_WriteCommand(0xF1);
-
-    /* Livello VCOM */
-    OLED_WriteCommand(0xDB);
-    OLED_WriteCommand(0x40);
-
-    /* Abilita il charge pump interno */
-    OLED_WriteCommand(0x8D);
-    OLED_WriteCommand(0x14);
-
-    /* Visualizza il contenuto della RAM */
-    OLED_WriteCommand(0xA4);
-
-    /* Modalità normale: pixel acceso = bianco */
-    OLED_WriteCommand(0xA6);
-
-    /* Accende il display */
-    OLED_WriteCommand(0xAF);
-}
-
-
-/*
- * Riempie tutto lo schermo con un determinato motivo.
- *
- * 0x00 = schermo spento
- * 0xFF = tutti i pixel accesi
- * 0xAA = righe alternate
- */
-static void OLED_Fill(uint8_t pattern)
-{
-    uint8_t page;
-    uint16_t column;
-    uint8_t data[129];
-
-    /*
-     * 0x40 indica che i byte successivi
-     * rappresentano dati grafici.
-     */
-    data[0] = 0x40;
-
-    for (column = 1; column < 129; column++)
-    {
-        data[column] = pattern;
-    }
-
-    /* Il display 128 × 64 è diviso in 8 pagine */
-    for (page = 0; page < 8; page++)
-    {
-        /* Seleziona la pagina */
-        OLED_WriteCommand(0xB0 + page);
-
-        /* Colonna iniziale */
-        OLED_WriteCommand(0x00);
-        OLED_WriteCommand(0x10);
-
-        /* Invia i 128 byte della pagina */
-        HAL_I2C_Master_Transmit(
-            &hi2c1,
-            oled_i2c_address,
-            data,
-            129,
-            100
-        );
-    }
-}
-
-
-/*
- * Test del display OLED.
- */
-static void Test_OLED(void)
-{
-    /* Attende l'accensione completa del display */
-    HAL_Delay(100);
-
-    if (OLED_Detect())
-    {
-        oled_found = 1;
-
-        OLED_Init();
-
-        /* Mostra righe alternate sul display */
-        OLED_Fill(0xFF);
-    }
-    else
-    {
-        oled_found = 0;
-    }
-}
-
-
-
 
 /*--------------------------------------------------------------------------------------------------------*/
+
 
 
 
@@ -539,6 +390,564 @@ static void Test_OLED_Library(void)
 }
 
 
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+
+/*
+ * Legge la rotazione dell'encoder.
+ *
+ * Restituisce:
+ *  1 = uno scatto in un verso
+ * -1 = uno scatto nel verso opposto
+ *  0 = nessuno scatto completo
+ */
+static int8_t Encoder_ReadStep(void)
+{
+    /*
+     * Tabella delle transizioni valide.
+     *
+     *  1 = movimento in un verso
+     * -1 = movimento nel verso opposto
+     *  0 = transizione non valida o nessun movimento
+     */
+    static const int8_t transition_table[16] =
+    {
+         0, -1,  1,  0,
+         1,  0,  0, -1,
+        -1,  0,  0,  1,
+         0,  1, -1,  0
+    };
+
+    uint8_t current_state;
+    uint8_t transition;
+    int8_t movement;
+
+    /*
+     * Legge lo stato attuale di CLK e DT.
+     * Bit 1 = CLK, bit 0 = DT.
+     */
+    current_state =
+        ((HAL_GPIO_ReadPin(
+              ENC_CLK_GPIO_Port,
+              ENC_CLK_Pin
+          ) == GPIO_PIN_SET) << 1)
+        |
+        (HAL_GPIO_ReadPin(
+             ENC_DT_GPIO_Port,
+             ENC_DT_Pin
+         ) == GPIO_PIN_SET);
+
+    /*
+     * Combina lo stato precedente e quello attuale
+     * per identificare la transizione.
+     */
+    transition =
+        (encoder_previous_state << 2) |
+        current_state;
+
+    movement = transition_table[transition];
+
+    /* Memorizza lo stato corrente */
+    encoder_previous_state = current_state;
+
+    /* Accumula le transizioni valide */
+    encoder_transition_count += movement;
+
+    /* Uno scatto completo in un verso */
+    if (encoder_transition_count >= 4)
+    {
+        encoder_transition_count = 0;
+        return 1;
+    }
+
+    /* Uno scatto completo nel verso opposto */
+    if (encoder_transition_count <= -4)
+    {
+        encoder_transition_count = 0;
+        return -1;
+    }
+
+    /* Nessuno scatto completo */
+    return 0;
+}
+
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+
+/*
+ * Test della rotazione dell'encoder.
+ * Riconosce la sequenza completa dei segnali CLK e DT
+ * e mostra la cifra selezionata sul display OLED.
+ */
+static void Test_Encoder_Rotation(void)
+{
+    /*
+     * Tabella delle transizioni dell'encoder.
+     *
+     *  1  = movimento in un verso
+     * -1  = movimento nel verso opposto
+     *  0  = transizione non valida o nessun movimento
+     */
+    static const int8_t transition_table[16] =
+    {
+         0, -1,  1,  0,
+         1,  0,  0, -1,
+        -1,  0,  0,  1,
+         0,  1, -1,  0
+    };
+
+    uint8_t current_state;
+    uint8_t transition;
+    int8_t movement;
+    uint8_t value_changed = 0;
+
+    /*
+     * Legge lo stato attuale di CLK e DT.
+     * Bit 1 = CLK, bit 0 = DT.
+     */
+    current_state =
+        ((HAL_GPIO_ReadPin(
+              ENC_CLK_GPIO_Port,
+              ENC_CLK_Pin
+          ) == GPIO_PIN_SET) << 1)
+        |
+        (HAL_GPIO_ReadPin(
+             ENC_DT_GPIO_Port,
+             ENC_DT_Pin
+         ) == GPIO_PIN_SET);
+
+    /*
+     * Combina lo stato precedente e quello attuale
+     * per identificare la transizione effettuata.
+     */
+    transition =
+        (encoder_previous_state << 2) |
+        current_state;
+
+    movement = transition_table[transition];
+
+    /* Accumula solamente le transizioni valide */
+    encoder_transition_count += movement;
+
+    /*
+     * Quattro transizioni valide corrispondono
+     * a uno scatto completo dell'encoder.
+     */
+    if (encoder_transition_count >= 4)
+    {
+        encoder_transition_count = 0;
+        encoder_value++;
+        value_changed = 1;
+    }
+    else if (encoder_transition_count <= -4)
+    {
+        encoder_transition_count = 0;
+        encoder_value--;
+        value_changed = 1;
+    }
+
+    /* Mantiene il valore tra 0 e 9 */
+    if (encoder_value > 9)
+    {
+        encoder_value = 0;
+    }
+    else if (encoder_value < 0)
+    {
+        encoder_value = 9;
+    }
+
+    /* Memorizza lo stato per la prossima lettura */
+    encoder_previous_state = current_state;
+
+    /*
+     * Aggiorna l'OLED solamente quando è stato
+     * completato uno scatto dell'encoder.
+     */
+    if (value_changed)
+    {
+        char encoder_text[2];
+
+        encoder_text[0] = (char)('0' + encoder_value);
+        encoder_text[1] = '\0';
+
+        ssd1306_Fill(Black);
+
+        ssd1306_SetCursor(25, 5);
+        ssd1306_WriteString(
+            "ENCODER",
+            Font_11x18,
+            White
+        );
+
+        ssd1306_SetCursor(56, 34);
+        ssd1306_WriteString(
+            encoder_text,
+            Font_16x26,
+            White
+        );
+
+        ssd1306_UpdateScreen();
+    }
+}
+
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+/*
+ * Test del pulsante SW dell'encoder.
+ * Mostra sull'OLED se il pulsante viene premuto o rilasciato.
+ */
+static void Test_Encoder_SW(void)
+{
+    /* Legge lo stato attuale del pulsante */
+    GPIO_PinState current_sw_state = HAL_GPIO_ReadPin(
+        ENC_SW_GPIO_Port,
+        ENC_SW_Pin
+    );
+
+    /*
+     * Controlla se lo stato del pulsante è cambiato
+     * e applica un debounce di 50 millisecondi.
+     */
+    if ((current_sw_state != encoder_last_sw_state) &&
+        ((HAL_GetTick() - encoder_last_sw_time) >= 50))
+    {
+        /* Memorizza l'istante e il nuovo stato */
+        encoder_last_sw_time = HAL_GetTick();
+        encoder_last_sw_state = current_sw_state;
+
+        /* Cancella il buffer grafico */
+        ssd1306_Fill(Black);
+
+        /* Scrive il titolo */
+        ssd1306_SetCursor(25, 3);
+        ssd1306_WriteString(
+            "ENCODER",
+            Font_11x18,
+            White
+        );
+
+        if (current_sw_state == GPIO_PIN_RESET)
+        {
+            /* Pulsante premuto */
+            ssd1306_SetCursor(25, 32);
+            ssd1306_WriteString(
+                "PREMUTO",
+                Font_11x18,
+                White
+            );
+        }
+        else
+        {
+            /* Pulsante rilasciato */
+            ssd1306_SetCursor(9, 32);
+            ssd1306_WriteString(
+                "RILASCIATO",
+                Font_11x18,
+                White
+            );
+        }
+
+        /* Aggiorna fisicamente il display */
+        ssd1306_UpdateScreen();
+    }
+}
+
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+/*
+ * Mostra sull'OLED il PIN in fase di inserimento.
+ * La freccia indica la cifra attualmente selezionata.
+ */
+static void OLED_Show_PinEntry(void)
+{
+    char pin_text[5];
+    uint8_t i;
+
+    /*
+     * Converte le quattro cifre del PIN
+     * in una stringa terminata da '\0'.
+     */
+    for (i = 0; i < 4; i++)
+    {
+        pin_text[i] = (char)('0' + entered_pin[i]);
+    }
+
+    /*
+     * Nella posizione corrente mostra il valore
+     * selezionato tramite la rotazione dell'encoder.
+     */
+    pin_text[pin_position] = (char)('0' + encoder_value);
+
+    /* Terminatore della stringa */
+    pin_text[4] = '\0';
+
+    /* Cancella il buffer grafico */
+    ssd1306_Fill(Black);
+
+    /* Titolo della schermata */
+    ssd1306_SetCursor(22, 2);
+    ssd1306_WriteString(
+        "INSERISCI PIN",
+        Font_7x10,
+        White
+    );
+
+    /* Visualizza le quattro cifre */
+    ssd1306_SetCursor(32, 18);
+    ssd1306_WriteString(
+        pin_text,
+        Font_16x26,
+        White
+    );
+
+    /*
+     * Mostra una freccia sotto la cifra corrente.
+     * Ogni cifra del font occupa 16 pixel.
+     */
+    ssd1306_SetCursor(
+        36 + (pin_position * 16),
+        50
+    );
+
+    ssd1306_WriteString(
+        "^",
+        Font_7x10,
+        White
+    );
+
+    /* Aggiorna fisicamente il display */
+    ssd1306_UpdateScreen();
+}
+
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+/*
+ * Gestisce l'inserimento di un PIN di quattro cifre.
+ *
+ * Rotazione encoder:
+ * modifica la cifra corrente da 0 a 9.
+ *
+ * Pressione di SW:
+ * conferma la cifra e passa alla posizione successiva.
+ */
+static void Test_Pin_Entry(void)
+{
+    /*
+     * Risultato della lettura dell'encoder:
+     *
+     *  1 = uno scatto in un verso
+     * -1 = uno scatto nel verso opposto
+     *  0 = nessuno scatto completo
+     */
+    int8_t encoder_step;
+
+    /*
+     * Indica se il contenuto dell'OLED
+     * deve essere aggiornato.
+     */
+    uint8_t display_update = 0;
+
+    /* Stato attuale del pulsante SW */
+    GPIO_PinState current_sw_state;
+
+    /*
+     * Se il PIN è già stato completato,
+     * non accetta altri comandi.
+     */
+    if (pin_complete)
+    {
+        return;
+    }
+
+    /*
+     * Legge un eventuale scatto completo dell'encoder.
+     */
+    encoder_step = Encoder_ReadStep();
+
+    /*
+     * Rotazione in un verso:
+     * aumenta la cifra corrente.
+     */
+    if (encoder_step > 0)
+    {
+        encoder_value++;
+
+        /*
+         * Dopo il valore 9 riparte da 0.
+         */
+        if (encoder_value > 9)
+        {
+            encoder_value = 0;
+        }
+
+        display_update = 1;
+    }
+    /*
+     * Rotazione nel verso opposto:
+     * diminuisce la cifra corrente.
+     */
+    else if (encoder_step < 0)
+    {
+        encoder_value--;
+
+        /*
+         * Prima del valore 0 riparte da 9.
+         */
+        if (encoder_value < 0)
+        {
+            encoder_value = 9;
+        }
+
+        display_update = 1;
+    }
+
+    /* Legge lo stato del pulsante SW */
+    current_sw_state = HAL_GPIO_ReadPin(
+        ENC_SW_GPIO_Port,
+        ENC_SW_Pin
+    );
+
+    /*
+     * Rileva un cambiamento del pulsante
+     * applicando un debounce di 50 millisecondi.
+     */
+    if ((current_sw_state != encoder_last_sw_state) &&
+        ((HAL_GetTick() - encoder_last_sw_time) >= 50))
+    {
+        /* Memorizza l'istante del cambiamento valido */
+        encoder_last_sw_time = HAL_GetTick();
+
+        /* Memorizza il nuovo stato del pulsante */
+        encoder_last_sw_state = current_sw_state;
+
+        /*
+         * La conferma avviene soltanto sul fronte
+         * di pressione: SW passa da alto a basso.
+         */
+        if (current_sw_state == GPIO_PIN_RESET)
+        {
+            /* Salva la cifra corrente nel PIN */
+            entered_pin[pin_position] =
+                (uint8_t)encoder_value;
+
+            /* Passa alla cifra successiva */
+            pin_position++;
+
+            /*
+             * Se sono state confermate quattro cifre,
+             * il PIN è completo.
+             */
+            if (pin_position >= 4)
+            {
+                char completed_pin[5];
+                uint8_t i;
+
+                /* Segnala che il PIN è completo */
+                pin_complete = 1;
+
+                /*
+                 * Converte le quattro cifre del PIN
+                 * in una stringa terminata da '\0'.
+                 */
+                for (i = 0; i < 4; i++)
+                {
+                    completed_pin[i] =
+                        (char)('0' + entered_pin[i]);
+                }
+
+                completed_pin[4] = '\0';
+
+                /* Cancella il buffer grafico */
+                ssd1306_Fill(Black);
+
+                /* Mostra il titolo */
+                ssd1306_SetCursor(22, 4);
+                ssd1306_WriteString(
+                    "PIN INSERITO",
+                    Font_7x10,
+                    White
+                );
+
+                /* Mostra il PIN completato */
+                ssd1306_SetCursor(32, 25);
+                ssd1306_WriteString(
+                    completed_pin,
+                    Font_16x26,
+                    White
+                );
+
+                /* Aggiorna fisicamente il display */
+                ssd1306_UpdateScreen();
+
+                /*
+                 * Termina la funzione per evitare
+                 * ulteriori aggiornamenti dell'OLED.
+                 */
+                return;
+            }
+
+            /*
+             * La nuova cifra parte da zero.
+             */
+            encoder_value = 0;
+
+            /*
+             * Azzera eventuali transizioni residue
+             * accumulate durante la pressione.
+             */
+            encoder_transition_count = 0;
+
+            display_update = 1;
+        }
+    }
+
+    /*
+     * Aggiorna l'OLED soltanto quando cambia
+     * la cifra o viene confermata una posizione.
+     */
+    if (display_update)
+    {
+        OLED_Show_PinEntry();
+    }
+}
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
+
+/* TODO: implementare Reset_Pin_Entry() nella versione finale */
+
+
+
+/*--------------------------------------------------------------------------------------------------------*/
+
+
 /* USER CODE END 0 */
 
 /**
@@ -573,7 +982,6 @@ int main(void)
   MX_ADC1_Init();
   MX_I2C1_Init();
   MX_TIM4_Init();
-
   /* USER CODE BEGIN 2 */
 
   /*
@@ -590,10 +998,43 @@ int main(void)
 
 
   /*
+   * Memorizza lo stato iniziale di CLK e DT.
+   * Bit 1 = CLK, bit 0 = DT.
+   */
+  encoder_previous_state =
+      ((HAL_GPIO_ReadPin(
+            ENC_CLK_GPIO_Port,
+            ENC_CLK_Pin
+        ) == GPIO_PIN_SET) << 1)
+      |
+      (HAL_GPIO_ReadPin(
+           ENC_DT_GPIO_Port,
+           ENC_DT_Pin
+       ) == GPIO_PIN_SET);
+
+
+  /* Azzera il conteggio delle transizioni */
+  encoder_transition_count = 0;
+
+  /* Memorizza lo stato iniziale del pulsante SW */
+  encoder_last_sw_state = HAL_GPIO_ReadPin(
+      ENC_SW_GPIO_Port,
+      ENC_SW_Pin
+  );
+
+  /* Azzera il tempo dell'ultima pressione */
+  encoder_last_sw_time = 0;
+
+  /*
    * Test del display tramite la libreria SSD1306.
    */
-  Test_OLED_Library();
+  //Test_OLED_Library();
 
+
+  /*
+   * Mostra la schermata iniziale per l'inserimento del PIN.
+   */
+  OLED_Show_PinEntry();
 
 
   /*
@@ -632,9 +1073,12 @@ int main(void)
 	  //Test_Servo();
 	  //Test_Buzzer();
 	  //Test_Photoresistor();
+	  //Test_Encoder_Rotation();
+	  //Test_Encoder_SW();
+	  Test_Pin_Entry();
 
   }
-    /* USER CODE END 3 */
+  /* USER CODE END 3 */
 }
 
 /**
@@ -902,8 +1346,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : ENC_CLK_Pin ENC_DT_Pin */
-  GPIO_InitStruct.Pin = ENC_CLK_Pin|ENC_DT_Pin;
+  /*Configure GPIO pins : ENC_CLK_Pin ENC_DT_Pin ENC_SW_Pin */
+  GPIO_InitStruct.Pin = ENC_CLK_Pin|ENC_DT_Pin|ENC_SW_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);

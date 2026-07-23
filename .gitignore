@@ -24,3 +24,5 @@ RemoteSystemsTempFiles/
 # File sistema operativo
 .DS_Store
 Thumbs.db
+
+.settings/
