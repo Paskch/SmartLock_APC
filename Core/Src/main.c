@@ -23,6 +23,12 @@
 /* USER CODE BEGIN Includes */
 #include "ssd1306.h"
 #include "ssd1306_fonts.h"
+#include "smart_lock.h"
+#include "encoder.h"
+#include "ldr.h"
+#include "outputs.h"
+#include "servo.h"
+#include "ui.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -983,84 +989,11 @@ int main(void)
   MX_I2C1_Init();
   MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
+  /* Initialize our modular subsystems (they will start timers/adc as needed) */
+  SmartLock_Init();
 
-  /*
-   * Calibrazione dell'ADC per migliorare la precisione
-   * delle misurazioni del fotoresistore.
-   */
-  if (HAL_ADCEx_Calibration_Start(
-          &hadc1,
-          ADC_SINGLE_ENDED
-      ) != HAL_OK)
-  {
-      Error_Handler();
-  }
-
-
-  /*
-   * Memorizza lo stato iniziale di CLK e DT.
-   * Bit 1 = CLK, bit 0 = DT.
-   */
-  encoder_previous_state =
-      ((HAL_GPIO_ReadPin(
-            ENC_CLK_GPIO_Port,
-            ENC_CLK_Pin
-        ) == GPIO_PIN_SET) << 1)
-      |
-      (HAL_GPIO_ReadPin(
-           ENC_DT_GPIO_Port,
-           ENC_DT_Pin
-       ) == GPIO_PIN_SET);
-
-
-  /* Azzera il conteggio delle transizioni */
-  encoder_transition_count = 0;
-
-  /* Memorizza lo stato iniziale del pulsante SW */
-  encoder_last_sw_state = HAL_GPIO_ReadPin(
-      ENC_SW_GPIO_Port,
-      ENC_SW_Pin
-  );
-
-  /* Azzera il tempo dell'ultima pressione */
-  encoder_last_sw_time = 0;
-
-  /*
-   * Test del display tramite la libreria SSD1306.
-   */
-  //Test_OLED_Library();
-
-
-  /*
-   * Mostra la schermata iniziale per l'inserimento del PIN.
-   */
-  OLED_Show_PinEntry();
-
-
-  /*
-   * Avvio il PWM sul canale TIM4_CH1.
-   * Questo serve per mandare il segnale di controllo al servo.
-   */
-  HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_1);
-
-  /*
-   * Servo fermo.
-   * Nei servo a rotazione continua, 1500 non è una posizione centrale,
-   * ma il comando di stop.
-   */
-  __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, SERVO_STOP);
-
-  /*
-   * Stato iniziale:
-   * cassaforte chiusa → LED rosso acceso, LED verde spento.
-   */
-  HAL_GPIO_WritePin(LD10_GPIO_Port, LD10_Pin, GPIO_PIN_SET);
-  HAL_GPIO_WritePin(LD6_GPIO_Port, LD6_Pin, GPIO_PIN_RESET);
-
-  /*
-   * Buzzer spento.
-   */
-  HAL_GPIO_WritePin(BUZZER_GPIO_Port, BUZZER_Pin, GPIO_PIN_RESET);
+  /* Start ADC interrupt-based sampling via SysTick-driven trigger (see HAL_SYSTICK_Callback)
+     and the servo PWM is started inside Servo_Init() */
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -1070,12 +1003,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  //Test_Servo();
-	  //Test_Buzzer();
-	  //Test_Photoresistor();
-	  //Test_Encoder_Rotation();
-	  //Test_Encoder_SW();
-	  Test_Pin_Entry();
+    SmartLock_Process();
 
   }
   /* USER CODE END 3 */
@@ -1347,16 +1275,24 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
   /*Configure GPIO pins : ENC_CLK_Pin ENC_DT_Pin ENC_SW_Pin */
-  GPIO_InitStruct.Pin = ENC_CLK_Pin|ENC_DT_Pin|ENC_SW_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_PULLUP;
-  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+    GPIO_InitStruct.Pin = ENC_CLK_Pin|ENC_DT_Pin;
+    /* Use EXTI for encoder signals (both edges) */
+    GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+
+    /* Encoder switch on PC3: falling edge EXTI */
+    GPIO_InitStruct.Pin = ENC_SW_Pin;
+    GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
   /*Configure GPIO pin : B1_Pin */
-  GPIO_InitStruct.Pin = B1_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
+    GPIO_InitStruct.Pin = B1_Pin;
+    /* User button as EXTI0 (PA0) */
+    GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : SPI1_SCK_Pin SPI1_MISO_Pin SPI1_MISOA7_Pin */
   GPIO_InitStruct.Pin = SPI1_SCK_Pin|SPI1_MISO_Pin|SPI1_MISOA7_Pin;
@@ -1384,6 +1320,15 @@ static void MX_GPIO_Init(void)
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
+    /* Configure NVIC for EXTI lines used by encoder and user button */
+    HAL_NVIC_SetPriority(EXTI0_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+    HAL_NVIC_SetPriority(EXTI1_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(EXTI1_IRQn);
+    HAL_NVIC_SetPriority(EXTI2_TSC_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(EXTI2_TSC_IRQn);
+    HAL_NVIC_SetPriority(EXTI3_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(EXTI3_IRQn);
 }
 
 /* USER CODE BEGIN 4 */
@@ -1418,5 +1363,47 @@ void assert_failed(uint8_t *file, uint32_t line)
   /* User can add his own implementation to report the file name and line number,
      ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
   /* USER CODE END 6 */
+}
+/**
+ * GPIO EXTI callback: forward to encoder and smart lock handlers
+ */
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+    if (GPIO_Pin == ENC_CLK_Pin || GPIO_Pin == ENC_DT_Pin) {
+        Encoder_HandleEXTI(GPIO_Pin);
+        int8_t d = Encoder_ConsumeDelta();
+        if (d) SmartLock_EncoderRotate(d);
+    } else if (GPIO_Pin == ENC_SW_Pin) {
+        Encoder_HandleEXTI(GPIO_Pin);
+        if (Encoder_ConsumeButton()) SmartLock_EncoderButton();
+    } else if (GPIO_Pin == B1_Pin) {
+        SmartLock_UserButton();
+    }
+}
+
+/**
+ * ADC conversion complete (interrupt)
+ */
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
+{
+    if (hadc->Instance == ADC1) {
+        uint32_t v = HAL_ADC_GetValue(hadc);
+        LDR_ADC_Callback(v);
+        SmartLock_LDR_Update((uint16_t)v);
+    }
+}
+
+/**
+ * SysTick callback: use it to trigger periodic ADC conversions (non-polling)
+ */
+void HAL_SYSTICK_Callback(void)
+{
+    static uint16_t ms_cnt = 0;
+    ms_cnt++;
+    /* every 200 ms start ADC conversion via interrupt */
+    if (ms_cnt >= 200) {
+        ms_cnt = 0;
+        LDR_StartConversion_IT();
+    }
 }
 #endif /* USE_FULL_ASSERT */
