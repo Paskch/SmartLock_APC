@@ -1,5 +1,6 @@
 #ifndef SMART_LOCK_H
 #define SMART_LOCK_H
+
 #include <stdint.h>
 
 typedef enum {
@@ -14,10 +15,6 @@ typedef enum {
 
 void SmartLock_Init(void);
 void SmartLock_Process(void);
-void SmartLock_EncoderRotate(int8_t delta);
-void SmartLock_EncoderButton(void);
-void SmartLock_UserButton(void);
-void SmartLock_LDR_Update(uint16_t value);
-void SmartLock_ResetAlarm(void);
+void SmartLock_OnUserButton(void);  /* called from EXTI0 callback (PA0) */
 
-#endif
+#endif /* SMART_LOCK_H */

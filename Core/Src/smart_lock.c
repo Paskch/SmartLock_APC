@@ -1,176 +1,269 @@
+/*
+ * smart_lock.c — Finite State Machine for the digital lock
+ *
+ * States: INIT → LOCKED ↔ PIN_ENTRY → UNLOCKED
+ *                            ↓
+ *                        WRONG_PIN → LOCKOUT
+ *         LOCKED → ALARM (via USER button mock)
+ *
+ * All timing is non-blocking (HAL_GetTick based).
+ */
+
 #include "smart_lock.h"
 #include "servo.h"
-#include "ldr.h"
 #include "encoder.h"
 #include "outputs.h"
 #include "ui.h"
+#include "ldr.h"
 #include "main.h"
 #include <string.h>
 
-static uint8_t correct_pin[4] = {1,2,3,4};
-static uint8_t entered_pin[4] = {0,0,0,0};
-static uint8_t pin_index = 0;
-static uint8_t current_digit = 0;
-static uint8_t attempts = 0;
+/* ---------- Configuration ---------- */
+#define PIN_LENGTH      4
+#define MAX_ATTEMPTS    3
+#define LOCKOUT_MS      10000   /* 10 seconds */
+#define UNLOCK_MS       5000    /* 5 seconds  */
+#define WRONG_PIN_MS    1500    /* show error 1.5 s */
+#define LED_BLINK_MS    250     /* blink period */
 
-static LockState state = STATE_INIT;
-static uint32_t state_start_ms = 0;
-static uint32_t lockout_until_ms = 0;
-static uint32_t unlocked_until_ms = 0;
-static uint16_t ldr_baseline = 0;
-static uint16_t tamper_threshold = 600;
+/* ---------- Internal state ---------- */
+static const uint8_t correct_pin[PIN_LENGTH] = {1, 2, 3, 4};
+static uint8_t  entered_pin[PIN_LENGTH];
+static uint8_t  pin_index     = 0;
+static uint8_t  current_digit = 0;
+static uint8_t  attempts      = 0;
 
-// flags updated by interrupts
-static volatile uint8_t encoder_delta_flag = 0;
-static volatile int8_t encoder_delta_val = 0;
-static volatile uint8_t encoder_btn_flag = 0;
-static volatile uint8_t user_btn_flag = 0;
-static volatile uint16_t ldr_last = 0;
+static LockState state           = STATE_INIT;
+static uint32_t  state_enter_ms  = 0;
+static uint32_t  timed_until_ms  = 0;
 
-static void change_state(LockState new_state);
+static uint32_t  last_blink_ms   = 0;
+static uint8_t   last_countdown  = 0xFF;
 
-void SmartLock_Init(void) {
-    LDR_Init();
-    Encoder_Init();
-    Servo_Init();
-    Outputs_Init();
-    UI_Init();
-    HAL_Delay(50);
-    ldr_baseline = LDR_Calibrate();
-    change_state(STATE_LOCKED);
-}
+/* Flag set by EXTI callback, consumed in Process */
+static volatile uint8_t user_btn_pending = 0;
 
-static uint8_t check_pin(void) {
-    for (int i=0;i<4;i++) if (entered_pin[i] != correct_pin[i]) return 0;
-    return 1;
-}
+/* ---------- Internal helpers ---------- */
 
-static void reset_pin_entry(void) {
-    memset(entered_pin,0,sizeof(entered_pin));
-    pin_index = 0;
+static void reset_pin(void)
+{
+    memset(entered_pin, 0, sizeof(entered_pin));
+    pin_index     = 0;
     current_digit = 0;
 }
 
-void SmartLock_Process(void) {
-    // process encoder delta event
-    if (encoder_delta_flag) {
-        encoder_delta_flag = 0;
-        int8_t d = encoder_delta_val;
-        if (state == STATE_PIN_ENTRY) {
-            if (d > 0) current_digit = (current_digit + 1) % 10;
-            else if (d < 0) current_digit = (current_digit + 9) % 10;
-            entered_pin[pin_index] = current_digit;
-            UI_ShowPinEntry(entered_pin, pin_index, attempts, current_digit);
-        }
+static uint8_t check_pin(void)
+{
+    for (uint8_t i = 0; i < PIN_LENGTH; i++) {
+        if (entered_pin[i] != correct_pin[i]) return 0;
+    }
+    return 1;
+}
+
+static void change_state(LockState ns)
+{
+    state          = ns;
+    state_enter_ms = HAL_GetTick();
+    last_countdown = 0xFF;
+
+    switch (ns)
+    {
+    case STATE_INIT:
+        break;
+
+    case STATE_LOCKED:
+        reset_pin();
+        LEDs_AllOff();
+        LEDs_SetLocked();
+        Servo_Close();
+        Buzzer_Off();
+        UI_ShowLocked();
+        break;
+
+    case STATE_PIN_ENTRY:
+        reset_pin();
+        UI_ShowPinEntry(entered_pin, pin_index, current_digit, attempts);
+        break;
+
+    case STATE_WRONG_PIN:
+        timed_until_ms = HAL_GetTick() + WRONG_PIN_MS;
+        LEDs_AllOff();
+        Buzzer_Beep(200);
+        UI_ShowWrongPin();
+        break;
+
+    case STATE_LOCKOUT:
+        timed_until_ms = HAL_GetTick() + LOCKOUT_MS;
+        LEDs_AllOff();
+        UI_ShowLockout((uint8_t)(LOCKOUT_MS / 1000));
+        break;
+
+    case STATE_UNLOCKED:
+        timed_until_ms = HAL_GetTick() + UNLOCK_MS;
+        Servo_Open();
+        LEDs_AllOff();
+        LEDs_SetUnlocked();
+        UI_ShowUnlocked((uint8_t)(UNLOCK_MS / 1000));
+        break;
+
+    case STATE_ALARM:
+        LEDs_AllOff();
+        Buzzer_On();
+        UI_ShowAlarm();
+        break;
+    }
+}
+
+/* ---------- Public API ---------- */
+
+void SmartLock_Init(void)
+{
+    Servo_Init();
+    Outputs_Init();
+    UI_Init();
+    Encoder_Init();
+    LDR_Init();
+    change_state(STATE_LOCKED);
+}
+
+void SmartLock_Process(void)
+{
+    uint32_t now = HAL_GetTick();
+
+    /* --- Consume encoder events --- */
+    int8_t  step = Encoder_GetStep();
+    uint8_t btn  = Encoder_GetButton();
+
+    /* --- Encoder rotation (only in PIN_ENTRY) --- */
+    if (step != 0 && state == STATE_PIN_ENTRY)
+    {
+        int8_t new_d = (int8_t)current_digit + step;
+        /* wrap 0–9 */
+        current_digit = (uint8_t)(((new_d % 10) + 10) % 10);
+        entered_pin[pin_index] = current_digit;
+        UI_ShowPinEntry(entered_pin, pin_index, current_digit, attempts);
     }
 
-    if (encoder_btn_flag) {
-        encoder_btn_flag = 0;
-        if (state == STATE_PIN_ENTRY) {
+    /* --- Encoder button --- */
+    if (btn)
+    {
+        switch (state)
+        {
+        case STATE_LOCKED:
+            change_state(STATE_PIN_ENTRY);
+            break;
+
+        case STATE_PIN_ENTRY:
             entered_pin[pin_index] = current_digit;
             pin_index++;
             current_digit = 0;
-            if (pin_index >= 4) {
+            if (pin_index >= PIN_LENGTH)
+            {
                 if (check_pin()) {
                     attempts = 0;
                     change_state(STATE_UNLOCKED);
                 } else {
                     attempts++;
                     change_state(STATE_WRONG_PIN);
-                    if (attempts >= 3) change_state(STATE_LOCKOUT);
-                    else {
-                        reset_pin_entry();
-                        change_state(STATE_LOCKED);
-                    }
                 }
-            } else {
-                UI_ShowPinEntry(entered_pin, pin_index, attempts, current_digit);
             }
-        } else if (state == STATE_LOCKED) {
-            reset_pin_entry();
-            change_state(STATE_PIN_ENTRY);
-        }
-    }
+            else
+            {
+                UI_ShowPinEntry(entered_pin, pin_index, current_digit, attempts);
+            }
+            break;
 
-    if (user_btn_flag) {
-        user_btn_flag = 0;
-        if (state == STATE_ALARM) {
-            // reset alarm
-            ldr_baseline = LDR_Calibrate();
+        case STATE_UNLOCKED:
+            /* Immediate re-lock on encoder press */
             change_state(STATE_LOCKED);
-            Buzzer_Off();
+            break;
+
+        default:
+            break;
         }
     }
 
-    // tamper detection uses last LDR value
-    if (state == STATE_LOCKED) {
-        if (TamperDetected(ldr_baseline, tamper_threshold)) {
+    /* --- User button (tamper mock) --- */
+    if (user_btn_pending)
+    {
+        user_btn_pending = 0;
+        if (state == STATE_LOCKED || state == STATE_PIN_ENTRY) {
             change_state(STATE_ALARM);
+        } else if (state == STATE_ALARM) {
+            change_state(STATE_LOCKED);
         }
     }
 
-    // timed transitions
-    uint32_t now = HAL_GetTick();
-    if (state == STATE_UNLOCKED && now > unlocked_until_ms) {
-        Servo_Close();
-        change_state(STATE_LOCKED);
+    /* --- Timed transitions --- */
+    if (state == STATE_WRONG_PIN && now >= timed_until_ms)
+    {
+        if (attempts >= MAX_ATTEMPTS)
+            change_state(STATE_LOCKOUT);
+        else
+            change_state(STATE_LOCKED);
     }
-    if (state == STATE_LOCKOUT && now > lockout_until_ms) {
+
+    if (state == STATE_LOCKOUT && now >= timed_until_ms)
+    {
         attempts = 0;
         change_state(STATE_LOCKED);
     }
-}
 
-void SmartLock_EncoderRotate(int8_t delta) {
-    encoder_delta_flag = 1;
-    encoder_delta_val = delta;
-}
-
-void SmartLock_EncoderButton(void) { encoder_btn_flag = 1; }
-
-void SmartLock_UserButton(void) { user_btn_flag = 1; }
-
-void SmartLock_LDR_Update(uint16_t value) { ldr_last = value; }
-
-void SmartLock_ResetAlarm(void) {
-    ldr_baseline = LDR_Calibrate();
-    change_state(STATE_LOCKED);
-    Buzzer_Off();
-}
-
-static void change_state(LockState new_state) {
-    state = new_state;
-    state_start_ms = HAL_GetTick();
-    switch(state) {
-        case STATE_INIT:
-            UI_ShowMessage("INIT...", NULL);
-            break;
-        case STATE_LOCKED:
-            Outputs_Init();
-            LEDs_SetLocked();
-            Servo_Close();
-            UI_Update(state);
-            break;
-        case STATE_PIN_ENTRY:
-            UI_ShowPinEntry(entered_pin, pin_index, attempts, current_digit);
-            break;
-        case STATE_WRONG_PIN:
-            UI_ShowMessage("PIN ERRATO", NULL);
-            Buzzer_Beep(100);
-            break;
-        case STATE_LOCKOUT:
-            lockout_until_ms = HAL_GetTick() + 10000;
-            UI_ShowMessage("LOCKOUT", "10s");
-            break;
-        case STATE_UNLOCKED:
-            Servo_Open();
-            unlocked_until_ms = HAL_GetTick() + 5000;
-            LEDs_SetUnlocked();
-            UI_ShowMessage("ACCESSO CONSENTITO", NULL);
-            break;
-        case STATE_ALARM:
-            UI_ShowMessage("ALLARME MANOMISSIONE", NULL);
-            Buzzer_On();
-            break;
+    if (state == STATE_UNLOCKED && now >= timed_until_ms)
+    {
+        change_state(STATE_LOCKED);
     }
+
+    /* --- Periodic updates (countdown displays, LED blinking) --- */
+    if (state == STATE_LOCKOUT)
+    {
+        uint8_t rem = (now < timed_until_ms)
+                      ? (uint8_t)((timed_until_ms - now) / 1000) + 1 : 0;
+        if (rem != last_countdown) {
+            last_countdown = rem;
+            UI_ShowLockout(rem);
+        }
+        if ((now - last_blink_ms) >= LED_BLINK_MS) {
+            last_blink_ms = now;
+            LEDs_SetError();
+        }
+    }
+
+    if (state == STATE_UNLOCKED)
+    {
+        uint8_t rem = (now < timed_until_ms)
+                      ? (uint8_t)((timed_until_ms - now) / 1000) + 1 : 0;
+        if (rem != last_countdown) {
+            last_countdown = rem;
+            UI_ShowUnlocked(rem);
+        }
+    }
+
+    if (state == STATE_WRONG_PIN)
+    {
+        if ((now - last_blink_ms) >= LED_BLINK_MS) {
+            last_blink_ms = now;
+            LEDs_SetError();
+        }
+    }
+
+    if (state == STATE_ALARM)
+    {
+        if ((now - last_blink_ms) >= LED_BLINK_MS) {
+            last_blink_ms = now;
+            LEDs_SetAlarm();
+        }
+    }
+
+    /* --- Non-blocking buzzer management --- */
+    Outputs_Process();
+}
+
+/*
+ * Called from EXTI0 callback (USER button PA0).
+ * Sets a flag consumed by SmartLock_Process in the main loop.
+ */
+void SmartLock_OnUserButton(void)
+{
+    user_btn_pending = 1;
 }

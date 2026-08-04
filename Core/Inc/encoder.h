@@ -1,11 +1,12 @@
 #ifndef ENCODER_H
 #define ENCODER_H
+
 #include <stdint.h>
 
-void Encoder_Init(void);
-void Encoder_HandleEXTI(uint16_t GPIO_Pin);
-int8_t Encoder_ConsumeDelta(void); // returns -1,0,1
-uint8_t Encoder_ConsumeButton(void); // 1 if pressed (consumed)
-uint8_t Encoder_ConsumeLongPress(void); // 1 if longpress (consumed)
+void    Encoder_Init(void);
+void    Encoder_Poll(void);         /* call every 1 ms from SysTick */
+void    Encoder_SW_EXTI(void);      /* call from EXTI3 callback     */
+int8_t  Encoder_GetStep(void);      /* accumulated steps (consumed) */
+uint8_t Encoder_GetButton(void);    /* 1 if pressed (consumed)      */
 
-#endif
+#endif /* ENCODER_H */
