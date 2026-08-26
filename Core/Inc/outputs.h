@@ -5,17 +5,18 @@
 
 void Outputs_Init(void);
 void Outputs_AllOff(void);
-void Outputs_Process(void);    /* call from main loop — non-blocking buzzer */
-void Outputs_SysTick(void);   /* call from SysTick every 1 ms — tone gen   */
+void Outputs_Process(void);
+void Outputs_SysTick(void);
 
 void LEDs_AllOff(void);
 void LEDs_SetLocked(void);
 void LEDs_SetUnlocked(void);
-void LEDs_SetError(void);      /* toggle red LEDs    */
-void LEDs_SetAlarm(void);      /* toggle red+orange  */
+void LEDs_SetError(void);
+void LEDs_SetAlarm(void);
 
 void Buzzer_On(void);
 void Buzzer_Off(void);
-void Buzzer_Beep(uint32_t ms); /* non-blocking beep  */
+void Buzzer_Beep(uint32_t ms);
+void Buzzer_DoubleBeep(void);
 
 #endif /* OUTPUTS_H */

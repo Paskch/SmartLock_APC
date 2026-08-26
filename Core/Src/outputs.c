@@ -1,22 +1,22 @@
 /*
- * outputs.c — LED and buzzer control
+ * outputs.c — Gestione LED e buzzer.
  *
- * LEDs on STM32F3 Discovery (PE8..PE15):
- *   PE8  = LD4 (blue)     PE12 = LD9  (blue)
- *   PE9  = LD3 (red)      PE13 = LD10 (red)
- *   PE10 = LD5 (orange)   PE14 = LD8  (orange)
- *   PE11 = LD7 (green)    PE15 = LD6  (green)
+ * Il buzzer puo' essere usato in due modi, selezionati in app_config.h:
  *
- * Buzzer: PB0, active HIGH
+ * APP_BUZZER_GENERATE_TONE = 0
+ *     Buzzer attivo: PB0 alto produce direttamente il suono.
+ *
+ * APP_BUZZER_GENERATE_TONE = 1
+ *     Modulo/buzzer pilotato con onda quadra: SysTick alterna PB0 ogni ms.
  */
 
 #include "outputs.h"
+#include "app_config.h"
 #include "main.h"
 
 #define LED_PORT    GPIOE
 #define LED_ALL     (GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | \
                      GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15)
-#define LED_BLUE    (GPIO_PIN_8  | GPIO_PIN_12)
 #define LED_RED     (GPIO_PIN_9  | GPIO_PIN_13)
 #define LED_ORANGE  (GPIO_PIN_10 | GPIO_PIN_14)
 #define LED_GREEN   (GPIO_PIN_11 | GPIO_PIN_15)
@@ -24,16 +24,39 @@
 #define BUZZER_PORT GPIOB
 #define BUZZER_PIN  GPIO_PIN_0
 
-/* Non-blocking buzzer auto-off timestamp (0 = inactive) */
-static uint32_t buzzer_off_at = 0;
+typedef enum
+{
+    BUZZER_PATTERN_NONE = 0,
+    BUZZER_PATTERN_SINGLE,
+    BUZZER_PATTERN_DOUBLE_FIRST,
+    BUZZER_PATTERN_DOUBLE_PAUSE,
+    BUZZER_PATTERN_DOUBLE_SECOND,
+    BUZZER_PATTERN_CONTINUOUS
+} BuzzerPattern;
 
-/*
- * Tone generation flag.  When non-zero, SysTick toggles PB0 every tick
- * producing a ~500 Hz square wave (1 ms HIGH + 1 ms LOW = 2 ms period).
- */
-static volatile uint8_t buzzer_tone = 0;
+static volatile uint8_t buzzer_drive_enabled = 0U;
+static BuzzerPattern buzzer_pattern = BUZZER_PATTERN_NONE;
+static uint32_t buzzer_deadline_ms = 0U;
 
-/* ------------------------------------------------------------------ */
+static uint8_t deadline_reached(uint32_t now, uint32_t deadline)
+{
+    return ((int32_t)(now - deadline) >= 0) ? 1U : 0U;
+}
+
+static void buzzer_physical_on(void)
+{
+    buzzer_drive_enabled = 1U;
+
+#if !APP_BUZZER_GENERATE_TONE
+    HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_SET);
+#endif
+}
+
+static void buzzer_physical_off(void)
+{
+    buzzer_drive_enabled = 0U;
+    HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_RESET);
+}
 
 void Outputs_Init(void)
 {
@@ -43,30 +66,68 @@ void Outputs_Init(void)
 void Outputs_AllOff(void)
 {
     HAL_GPIO_WritePin(LED_PORT, LED_ALL, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_RESET);
-    buzzer_off_at = 0;
-    buzzer_tone   = 0;
+    buzzer_pattern = BUZZER_PATTERN_NONE;
+    buzzer_deadline_ms = 0U;
+    buzzer_physical_off();
 }
 
-/* Call from main loop to handle non-blocking buzzer timeout */
 void Outputs_Process(void)
 {
-    if (buzzer_off_at != 0 && HAL_GetTick() >= buzzer_off_at) {
-        buzzer_tone   = 0;
-        buzzer_off_at = 0;
-        HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_RESET);
+    uint32_t now = HAL_GetTick();
+
+    switch (buzzer_pattern)
+    {
+        case BUZZER_PATTERN_SINGLE:
+            if (deadline_reached(now, buzzer_deadline_ms))
+            {
+                buzzer_pattern = BUZZER_PATTERN_NONE;
+                buzzer_physical_off();
+            }
+            break;
+
+        case BUZZER_PATTERN_DOUBLE_FIRST:
+            if (deadline_reached(now, buzzer_deadline_ms))
+            {
+                buzzer_physical_off();
+                buzzer_pattern = BUZZER_PATTERN_DOUBLE_PAUSE;
+                buzzer_deadline_ms = now + 100U;
+            }
+            break;
+
+        case BUZZER_PATTERN_DOUBLE_PAUSE:
+            if (deadline_reached(now, buzzer_deadline_ms))
+            {
+                buzzer_physical_on();
+                buzzer_pattern = BUZZER_PATTERN_DOUBLE_SECOND;
+                buzzer_deadline_ms = now + 100U;
+            }
+            break;
+
+        case BUZZER_PATTERN_DOUBLE_SECOND:
+            if (deadline_reached(now, buzzer_deadline_ms))
+            {
+                buzzer_physical_off();
+                buzzer_pattern = BUZZER_PATTERN_NONE;
+            }
+            break;
+
+        case BUZZER_PATTERN_CONTINUOUS:
+        case BUZZER_PATTERN_NONE:
+        default:
+            break;
     }
 }
 
-/* Call from SysTick_Handler every 1 ms — generates audible tone */
 void Outputs_SysTick(void)
 {
-    if (buzzer_tone) {
+#if APP_BUZZER_GENERATE_TONE
+    if (buzzer_drive_enabled)
+    {
+        /* 1 ms alto + 1 ms basso = onda quadra di circa 500 Hz. */
         HAL_GPIO_TogglePin(BUZZER_PORT, BUZZER_PIN);
     }
+#endif
 }
-
-/* ---- LED patterns ---- */
 
 void LEDs_AllOff(void)
 {
@@ -76,7 +137,7 @@ void LEDs_AllOff(void)
 void LEDs_SetLocked(void)
 {
     LEDs_AllOff();
-    HAL_GPIO_WritePin(LED_PORT, LED_BLUE, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LED_PORT, LED_RED, GPIO_PIN_SET);
 }
 
 void LEDs_SetUnlocked(void)
@@ -95,24 +156,30 @@ void LEDs_SetAlarm(void)
     HAL_GPIO_TogglePin(LED_PORT, LED_RED | LED_ORANGE);
 }
 
-/* ---- Buzzer ---- */
-
 void Buzzer_On(void)
 {
-    buzzer_tone   = 1;     /* SysTick will toggle PB0 → ~500 Hz tone */
-    buzzer_off_at = 0;     /* no auto-off */
+    buzzer_pattern = BUZZER_PATTERN_CONTINUOUS;
+    buzzer_deadline_ms = 0U;
+    buzzer_physical_on();
 }
 
 void Buzzer_Off(void)
 {
-    buzzer_tone = 0;
-    HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_RESET);
-    buzzer_off_at = 0;
+    buzzer_pattern = BUZZER_PATTERN_NONE;
+    buzzer_deadline_ms = 0U;
+    buzzer_physical_off();
 }
 
-/* Non-blocking beep: tone for ms milliseconds, then auto-off */
 void Buzzer_Beep(uint32_t ms)
 {
-    buzzer_tone   = 1;
-    buzzer_off_at = HAL_GetTick() + ms;
+    buzzer_pattern = BUZZER_PATTERN_SINGLE;
+    buzzer_deadline_ms = HAL_GetTick() + ms;
+    buzzer_physical_on();
+}
+
+void Buzzer_DoubleBeep(void)
+{
+    buzzer_pattern = BUZZER_PATTERN_DOUBLE_FIRST;
+    buzzer_deadline_ms = HAL_GetTick() + 100U;
+    buzzer_physical_on();
 }

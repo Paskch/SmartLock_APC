@@ -3,10 +3,11 @@
 
 #include <stdint.h>
 
-void    Encoder_Init(void);
-void    Encoder_Poll(void);         /* call every 1 ms from SysTick */
-void    Encoder_SW_EXTI(void);      /* call from EXTI3 callback     */
-int8_t  Encoder_GetStep(void);      /* accumulated steps (consumed) */
-uint8_t Encoder_GetButton(void);    /* 1 if pressed (consumed)      */
+void Encoder_Init(void);
+void Encoder_Poll(void);          /* chiamata ogni 1 ms dal SysTick */
+void Encoder_SW_EXTI(void);       /* chiamata dalla callback EXTI3  */
+int8_t Encoder_GetStep(void);     /* scatti accumulati e consumati  */
+uint8_t Encoder_GetButton(void);  /* pressione consumata            */
+void Encoder_ClearEvents(void);
 
 #endif /* ENCODER_H */

@@ -1,53 +1,65 @@
 /*
- * ldr.c — Light Dependent Resistor module (MOCKED)
+ * ldr.c — Gestione fotoresistore su PA1 / ADC1_IN2.
  *
- * Hardware: PA1 / ADC1_IN2 with voltage divider (3.3 V → LDR → PA1 → 10 kΩ → GND)
+ * Il comportamento dipende dal profilo selezionato in app_config.h:
  *
- * Currently the 10 kΩ resistor is not connected, so all ADC readings are
- * mocked to return 0 (dark).  Tamper detection is simulated via the USER
- * button (PA0) instead.
+ * SMART_LOCK_PROFILE_DANIELE
+ *     Usa realmente ADC1 e il partitore del fotoresistore.
  *
- * To enable real ADC readings:
- *   1. Connect the voltage divider on PA1
- *   2. Uncomment the ADC code sections below
- *   3. Call HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED) in LDR_Init
+ * SMART_LOCK_PROFILE_PASQUALE
+ *     Restituisce sempre buio; la manomissione viene simulata con USER.
  */
 
 #include "ldr.h"
+#include "app_config.h"
 #include "main.h"
 
 extern ADC_HandleTypeDef hadc1;
 
 void LDR_Init(void)
 {
-    /* Uncomment when physical LDR is connected:
-     * HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED);
-     */
+#if APP_USE_REAL_LDR
+    if (HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED) != HAL_OK)
+    {
+        Error_Handler();
+    }
+#endif
 }
 
 uint16_t LDR_Read(void)
 {
-    /* Uncomment when physical LDR is connected:
+#if APP_USE_REAL_LDR
+    uint16_t value = 0U;
+
     HAL_ADC_Start(&hadc1);
-    if (HAL_ADC_PollForConversion(&hadc1, 50) == HAL_OK) {
-        uint16_t val = (uint16_t)HAL_ADC_GetValue(&hadc1);
-        HAL_ADC_Stop(&hadc1);
-        return val;
+
+    if (HAL_ADC_PollForConversion(&hadc1, 10U) == HAL_OK)
+    {
+        value = (uint16_t)HAL_ADC_GetValue(&hadc1);
     }
+
     HAL_ADC_Stop(&hadc1);
-    */
-    return 0;  /* mock: always dark */
+    return value;
+#else
+    /* Profilo di test senza partitore LDR: ambiente sempre considerato buio. */
+    return 0U;
+#endif
 }
 
 uint16_t LDR_Calibrate(void)
 {
-    /* Uncomment when physical LDR is connected:
-    uint32_t sum = 0;
-    for (int i = 0; i < 16; i++) {
+#if APP_USE_REAL_LDR
+    uint32_t sum = 0U;
+    uint8_t i;
+
+    for (i = 0U; i < 16U; i++)
+    {
         sum += LDR_Read();
-        HAL_Delay(5);
+        HAL_Delay(5U);
     }
-    return (uint16_t)(sum / 16);
-    */
-    return 0;  /* mock */
+
+    return (uint16_t)(sum / 16U);
+#else
+    return 0U;
+#endif
 }
