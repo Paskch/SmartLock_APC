@@ -1,0 +1,496 @@
+        ORG     $8200
+
+K       EQU     2
+N1      EQU     3
+N2      EQU     4
+
+PIASEL  EQU     $00                * seleziona DDR della PIA
+RXEN    EQU     $E5                * CRA ricevente con interrupt
+RXDIS   EQU     $E4                * CRA ricevente senza interrupt
+
+ABPRA   EQU     $2004              * PIA_AB_PRA
+ABCRA   EQU     $2005              * PIA_AB_CRA
+ABPRB   EQU     $2006              * PIA_AB_PRB
+ABCRB   EQU     $2007              * PIA_AB_CRB
+
+ACPRA   EQU     $2008              * PIA_AC_PRA
+ACCRA   EQU     $2009              * PIA_AC_CRA
+ACPRB   EQU     $200A              * PIA_AC_PRB
+ACCRB   EQU     $200B              * PIA_AC_CRB
+
+
+MAIN:
+        MOVE.W  #$2700,SR          * disabilitiamo interrupt durante init
+
+        BSR     INITAB             * INIT_PIA_AB
+        BSR     INITAC             * INIT_PIA_AC
+
+        MOVE.B  #1,PHASE           * PHASE = fase 1
+
+        MOVE.W  #$2000,SR          * abilito interrupt con maschera interrupt a 0
+
+MLOOP:
+        TST.B   DONE               * DONE_FLAG
+        BEQ     MLOOP              * MAIN_LOOP
+
+        MOVE.W  #$2700,SR          * disabilito interrupt
+
+HALT:
+        BRA     HALT
+
+
+INITAB:
+        MOVE.B  #PIASEL,ABCRA
+        MOVE.B  #$00,ABPRA
+        MOVE.B  #RXEN,ABCRA
+        MOVE.B  ABPRA,D0
+        RTS
+
+INITAC:
+        MOVE.B  #PIASEL,ACCRA
+        MOVE.B  #$00,ACPRA
+        MOVE.B  #RXEN,ACCRA
+        MOVE.B  ACPRA,D0
+        RTS
+
+
+ENB:
+        MOVE.B  #RXEN,ABCRA        * ENABLE_B, PIA_RX_EN, PIA_AB_CRA
+        RTS
+
+DISB:
+        MOVE.B  #RXDIS,ABCRA       * DISABLE_B, PIA_RX_DIS, PIA_AB_CRA
+        RTS
+
+ENC:
+        MOVE.B  #RXEN,ACCRA        * ENABLE_C, PIA_RX_EN, PIA_AC_CRA
+        RTS
+
+DISC:
+        MOVE.B  #RXDIS,ACCRA       * DISABLE_C, PIA_RX_DIS, PIA_AC_CRA
+        RTS
+
+
+ISRAB:                             * ISR per gestire la PIA nella comunicazione con B
+        MOVEM.L D0-D7/A0-A6,-(SP)  * Salviamo il contesto
+
+        CMPI.B  #1,PHASE
+        BEQ     ABP1               * Gestiamo ricezione messaggio da AB in fase 1
+
+        CMPI.B  #2,PHASE
+        BEQ     ABP2               * Gestiamo ricezione messaggio da AB in fase 1
+
+        BRA     ISREXIT            * ISR_EXIT, per ripristinare il contesto e fare RTE dalla interrupt
+
+
+ABP1:                              * Salviamo prima le variabili nei registri del processore, così da avere un metodo generico per la gestione dei messaggi
+        LEA     BUFB,A0            * BUFFER_B -> A0
+        MOVEA.L #ABPRA,A1          * PIA_AB_PRA -> A1
+        LEA     INTB,A2            * INT_B -> A2
+        LEA     SLOTB,A3           * SLOT_B -> A3
+        LEA     NXTB,A4            * NEXT_SLOT_B -> A4
+        LEA     CMPB1,A5           * P1_COMPLETED_B -> A5
+        LEA     CMPC1,A6           * P1_COMPLETED_C -> A6
+        MOVE.B  #'B',D7
+
+        BSR     HMSG1              * HANDLE_MESSAGE_P1
+
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ABP2:
+        MOVE.B  #1,PENB            * PENDING_B
+
+        TST.B   ACTSRC             * ACTIVE_SOURCE
+        BNE     ABCHK              * ISR_AB_CHECK_ACTIVE
+
+        TAS.B   LOCK
+        BMI     ABLKF              * ISR_AB_LOCK_FAIL
+
+        TST.B   ACTSRC             * ACTIVE_SOURCE
+        BNE     ABREL              * ISR_AB_RELEASE_LOCK
+
+        MOVE.B  #'B',ACTSRC        * ACTIVE_SOURCE
+
+ABREL:
+        CLR.B   LOCK
+        BRA     ABCHK              * ISR_AB_CHECK_ACTIVE
+
+ABLKF:
+        BSR     DISB               * DISABLE_B
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ABCHK:
+        CMPI.B  #'B',ACTSRC        * ACTIVE_SOURCE
+        BNE     ABNO               * ISR_AB_NOT_ACTIVE
+
+        CLR.B   PENB               * PENDING_B
+
+        LEA     BUFP2,A0           * BUFFER_P2
+        MOVEA.L #ABPRA,A1          * PIA_AB_PRA
+        MOVE.B  #'B',D7
+
+        BSR     HMSG2              * HANDLE_MESSAGE_P2
+
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ABNO:
+        BSR     DISB               * DISABLE_B
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ISRAC:
+        MOVEM.L D0-D7/A0-A6,-(SP)
+
+        CMPI.B  #1,PHASE
+        BEQ     ACP1               * ISR_AC_PHASE1
+
+        CMPI.B  #2,PHASE
+        BEQ     ACP2               * ISR_AC_PHASE2
+
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ACP1:
+        LEA     BUFC,A0            * BUFFER_C
+        MOVEA.L #ACPRA,A1          * PIA_AC_PRA
+        LEA     INTC,A2            * INT_C
+        LEA     SLOTC,A3           * SLOT_C
+        LEA     NXTC,A4            * NEXT_SLOT_C
+        LEA     CMPC1,A5           * P1_COMPLETED_C
+        LEA     CMPB1,A6           * P1_COMPLETED_B
+        MOVE.B  #'C',D7
+
+        BSR     HMSG1              * HANDLE_MESSAGE_P1
+
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ACP2:
+        MOVE.B  #1,PENC            * PENDING_C
+
+        TST.B   ACTSRC             * ACTIVE_SOURCE
+        BNE     ACCHK              * ISR_AC_CHECK_ACTIVE
+
+        TAS.B   LOCK
+        BMI     ACLKF              * ISR_AC_LOCK_FAIL
+
+        TST.B   ACTSRC             * ACTIVE_SOURCE
+        BNE     ACREL              * ISR_AC_RELEASE_LOCK
+
+        MOVE.B  #'C',ACTSRC        * ACTIVE_SOURCE
+
+ACREL:
+        CLR.B   LOCK
+        BRA     ACCHK              * ISR_AC_CHECK_ACTIVE
+
+ACLKF:
+        BSR     DISC               * DISABLE_C
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ACCHK:
+        CMPI.B  #'C',ACTSRC        * ACTIVE_SOURCE
+        BNE     ACNO               * ISR_AC_NOT_ACTIVE
+
+        CLR.B   PENC               * PENDING_C
+
+        LEA     BUFP2,A0           * BUFFER_P2
+        MOVEA.L #ACPRA,A1          * PIA_AC_PRA
+        MOVE.B  #'C',D7
+
+        BSR     HMSG2              * HANDLE_MESSAGE_P2
+
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ACNO:
+        BSR     DISC               * DISABLE_C
+        BRA     ISREXIT            * ISR_EXIT
+
+
+ISREXIT:
+        MOVEM.L (SP)+,D0-D7/A0-A6
+        RTE
+
+
+
+                                   * BUFFER_X -> A0
+                                   * PIA_AX_PRA -> A1
+                                   * INT_X -> A2
+                                   * SLOT_X -> A3
+                                   * NEXT_SLOT_X -> A4
+                                   * P1_COMPLETED_X -> A5
+                                   * P1_COMPLETED_Y -> A6
+
+HMSG1:
+        MOVE.W  (A5),D0            * controllo se la sorgente corrente ha gia' completato K messaggi in fase 1
+        CMPI.W  #K,D0
+        BNE     H1OK               * se non ha completato K messaggi posso leggere la PIA
+
+        CMPI.B  #'B',D7            * se arrivo qui NON devo leggere (A1), altrimenti brucio il carattere gia' arrivato
+        BNE     H1FULLC
+
+        MOVE.B  #1,PENB            * B ha un carattere pending che andra' gestito in fase 2
+        BSR     DISB               * disabilito solo la interrupt, senza leggere ABPRA
+        RTS
+
+H1FULLC:
+        MOVE.B  #1,PENC            * C ha un carattere pending che andra' gestito in fase 2
+        BSR     DISC               * disabilito solo la interrupt, senza leggere ACPRA
+        RTS
+
+H1OK:
+        TST.W   (A2)               * if(cntX == 0) bisogna allocare un nuovo messaggio e incrmentare il campo slotX, altrimenti continuare con lo store del messaggio    
+        BNE     P1STORE            * P1_STORE_CHAR store
+
+        MOVE.W  (A4),D0            * slot = next_slot 
+        MOVE.W  D0,(A3)
+        ADDQ.W  #1,(A4)
+
+P1STORE:
+        MOVE.B  (A1),D0            * lettura carattere dalla PIA
+
+        MOVE.W  (A3),D1            * D1 = slot
+        MOVE.W  #N1,D3
+        MULU.W  D3,D1              * D1 = slot * N1
+
+        MOVE.W  (A2),D2            * D2 = indice carattere nel messaggio
+        ADD.W   D2,D1              * offset = slot*N1 + indice
+
+        MOVE.B  D0,0(A0,D1.W)      * salva carattere nel buffer
+
+        ADDQ.W  #1,(A2)            * incrementa indice carattere
+
+        MOVE.W  (A2),D2            * verifichiamo se abbiamo ricevuto l'ultimo carattere (cntX=N1)
+        CMPI.W  #N1,D2  
+        BNE     P1RET              * P1_RETURN
+
+        MOVE.W  SR,D5              * inizio zona critica breve sul completamento del messaggio
+        MOVE.W  #$2700,SR          * blocco momentaneamente le interrupt solo mentre aggiorno i contatori globali
+
+        CLR.W   (A2)               * messaggio completato
+        ADDQ.W  #1,(A5)            * incrementiamo messaggi completati sorgente corrente
+
+        MOVE.W  (A5),D2            * verifichiamo che il numero di messaggi sia uguale a K, quindi abbiamo completato l'ultimo messaggio della fase 1
+        CMPI.W  #K,D2
+        BNE     P1RETC             * P1_RETURN, ma ripristinando prima SR
+
+        MOVE.W  (A6),D2
+        CMPI.W  #K,D2
+        BNE     P1DIS              * P1_DISABLE_CURRENT
+
+        CLR.B   ACTSRC             * ACTIVE_SOURCE
+        BRA     P1NOPEN            * non azzeriamo PENB/PENC perche' possono contenere un carattere gia' pendente per la fase 2
+        CLR.B   PENB               * PENDING_B
+        CLR.B   PENC               * PENDING_C
+P1NOPEN:
+        CLR.B   LOCK
+
+        MOVE.B  #2,PHASE
+
+        BSR     ENB                * ENABLE_B
+        BSR     ENC                * ENABLE_C
+
+        BSR     SVCPEN             * se un carattere era gia' pending, lo servo ora senza aspettare una nuova interrupt
+
+        MOVE.W  D5,SR              * fine zona critica breve, ripristino SR precedente
+        RTS
+
+
+P1DIS:
+        CMPI.B  #'B',D7
+        BNE     P1DISC             * P1_DISABLE_C
+
+        BSR     DISB               * DISABLE_B
+        MOVE.W  D5,SR              * ripristino SR prima di uscire dalla zona critica
+        RTS
+
+P1DISC:
+        BSR     DISC               * DISABLE_C
+        MOVE.W  D5,SR              * ripristino SR prima di uscire dalla zona critica
+        RTS
+
+
+P1RETC:
+        MOVE.W  D5,SR              * ripristino SR prima di uscire dalla zona critica
+        RTS
+
+
+P1RET:
+        RTS
+
+
+HMSG2:
+        TST.W   INTP2              * INT_P2
+        BNE     P2STORE            * P2_STORE
+
+        MOVE.W  NXT,SLOT           * NEXT_SLOT, SLOT
+
+        LEA     SRCP2,A2           * SRC_P2
+        MOVE.W  SLOT,D1
+        MOVE.B  D7,0(A2,D1.W)      * salva sorgente del messaggio
+
+        ADDQ.W  #1,NXT             * NEXT_SLOT
+
+        CMPI.B  #'B',D7
+        BNE     P2INCC             * P2_INC_C
+
+        ADDQ.W  #1,INTB2           * INT_B_P2
+        BRA     P2STORE            * P2_STORE
+
+P2INCC:
+        ADDQ.W  #1,INTC2           * INT_C_P2
+
+
+P2STORE:
+        BSR     STORP2             * STORE_P2
+        RTS
+
+
+STORP2:
+        MOVE.B  (A1),D0            * lettura carattere dalla PIA
+
+        MOVE.W  SLOT,D1
+        MOVE.W  #N2,D3
+        MULU.W  D3,D1              * D1 = slot * N2
+
+        MOVE.W  INTP2,D2           * INT_P2
+        ADD.W   D2,D1              * offset = slot*N2 + indice
+
+        MOVE.B  D0,0(A0,D1.W)
+
+        ADDQ.W  #1,INTP2           * INT_P2
+
+        MOVE.W  INTP2,D2           * INT_P2
+        CMPI.W  #N2,D2
+        BNE     P2RET              * P2_RETURN
+
+        CLR.W   INTP2              * INT_P2
+
+        MOVE.W  NXT,D2             * NEXT_SLOT
+        CMPI.W  #K,D2
+        BNE     P2LIM              * P2_CHECK_LIMITS
+
+        MOVE.B  #1,DONE            * DONE_FLAG
+
+        BSR     DISB               * DISABLE_B
+        BSR     DISC               * DISABLE_C
+
+        RTS
+
+
+P2LIM:
+        CMPI.B  #'B',D7
+        BNE     P2CHKC             * P2_CHECK_C
+
+        MOVE.W  INTB2,D2           * INT_B_P2
+        MOVE.W  #(K-1),D3
+        CMP.W   D3,D2
+        BNE     P2REL              * P2_RELEASE_SOURCE
+
+        BSR     DISB               * DISABLE_B
+        BRA     P2REL              * P2_RELEASE_SOURCE
+
+
+P2CHKC:
+        MOVE.W  INTC2,D2           * INT_C_P2
+        MOVE.W  #(K-1),D3
+        CMP.W   D3,D2
+        BNE     P2REL              * P2_RELEASE_SOURCE
+
+        BSR     DISC               * DISABLE_C
+
+
+P2REL:
+        CLR.B   ACTSRC             * ACTIVE_SOURCE
+        BSR     SVCPEN             * se ho una sorgente pending non mi limito a riabilitarla, leggo direttamente il byte pendente
+        BRA     P2RET              * evito di usare la vecchia logica che riabilitava soltanto la interrupt
+
+        TST.B   PENB               * PENDING_B
+        BEQ     P2SKB              * P2_SKIP_ENABLE_B
+
+        BSR     ENB                * ENABLE_B
+
+P2SKB:
+        TST.B   PENC               * PENDING_C
+        BEQ     P2RET              * P2_RETURN
+
+        BSR     ENC                * ENABLE_C
+
+
+P2RET:
+        RTS
+
+
+SVCPEN:
+        TST.B   PENB               * verifico se B ha un carattere pending gia' arrivato ma non ancora letto
+        BEQ     SVCPENC
+
+        CLR.B   PENB               * consumo ora il pending di B
+        MOVE.B  #'B',ACTSRC        * imposto B come sorgente attiva in fase 2
+
+        LEA     BUFP2,A0           * BUFFER_P2
+        MOVEA.L #ABPRA,A1          * PIA_AB_PRA
+        MOVE.B  #'B',D7
+
+        BSR     HMSG2              * leggo ABPRA e quindi libero l'handshake del sistema B
+        BSR     ENB                * riabilito B per i caratteri successivi del messaggio
+        RTS
+
+SVCPENC:
+        TST.B   PENC               * verifico se C ha un carattere pending gia' arrivato ma non ancora letto
+        BEQ     SVCRET
+
+        CLR.B   PENC               * consumo ora il pending di C
+        MOVE.B  #'C',ACTSRC        * imposto C come sorgente attiva in fase 2
+
+        LEA     BUFP2,A0           * BUFFER_P2
+        MOVEA.L #ACPRA,A1          * PIA_AC_PRA
+        MOVE.B  #'C',D7
+
+        BSR     HMSG2              * leggo ACPRA e quindi libero l'handshake del sistema C
+        BSR     ENC                * riabilito C per i caratteri successivi del messaggio
+
+SVCRET:
+        RTS
+
+
+        ORG     $8000
+
+PHASE:  DC.B    0                  * PHASE, 1 = fase 1, 2 = fase 2
+DONE:   DC.B    0                  * DONE_FLAG, 1 = elaborazione terminata
+LOCK:   DC.B    0                  * LOCK, usato con TAS in fase 2
+ACTSRC: DC.B    0                  * ACTIVE_SOURCE, 0, 'B' oppure 'C'
+
+PENB:   DC.B    0                  * PENDING_B
+PENC:   DC.B    0                  * PENDING_C
+
+INTB:   DC.W    0                  * INT_B, caratteri ricevuti nel messaggio corrente da B, fase 1
+INTC:   DC.W    0                  * INT_C, caratteri ricevuti nel messaggio corrente da C, fase 1
+
+SLOTB:  DC.W    0                  * SLOT_B
+SLOTC:  DC.W    0                  * SLOT_C
+
+NXTB:   DC.W    0                  * NEXT_SLOT_B
+NXTC:   DC.W    0                  * NEXT_SLOT_C
+
+CMPB1:  DC.W    0                  * P1_COMPLETED_B, messaggi fase 1 completati da B
+CMPC1:  DC.W    0                  * P1_COMPLETED_C, messaggi fase 1 completati da C
+
+INTP2:  DC.W    0                  * INT_P2, caratteri ricevuti nel messaggio corrente di fase 2
+SLOT:   DC.W    0                  * SLOT, slot corrente fase 2
+NXT:    DC.W    0                  * NEXT_SLOT, prossimo slot libero fase 2
+
+INTB2:  DC.W    0                  * INT_B_P2, messaggi fase 2 ricevuti da B
+INTC2:  DC.W    0                  * INT_C_P2, messaggi fase 2 ricevuti da C
+
+BUFB:   DS.B    6                  * BUFFER_B, K*N1 = 2*3, buffer fase 1 da B
+BUFC:   DS.B    6                  * BUFFER_C, K*N1 = 2*3, buffer fase 1 da C
+
+BUFP2:  DS.B    8                  * BUFFER_P2, K*N2 = 2*4, buffer comune fase 2
+SRCP2:  DS.B    2                  * SRC_P2, K = 2, sorgente di ciascun messaggio fase 2
+
+        END     MAIN

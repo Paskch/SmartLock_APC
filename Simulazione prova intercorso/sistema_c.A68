@@ -1,0 +1,48 @@
+        ORG     $8200
+
+PPRB    EQU     $2006              * PIA_PRB, registro dati porta B
+PCRB    EQU     $2007              * PIA_CRB, registro controllo porta B
+
+CHARC   EQU     $0C                * valore inviato da C
+TOTC    EQU     10                 * K*N1 + (K-1)*N2 = 2*3 + 1*4
+
+
+MAINC:
+        MOVE.W  #$2700,SR          * interrupt disabilitati, C trasmette in polling
+
+        BSR     INITPB             * inizializza PIA_C porta B in output
+
+        MOVE.W  #TOTC,D6           * numero totale caratteri/byte da inviare
+
+SENDLC:
+        MOVE.B  #CHARC,D1          * byte da inviare = $0C
+        BSR     SENDCH             * invia un byte
+        SUBQ.W  #1,D6
+        BNE     SENDLC
+
+ENDC:
+        BRA     ENDC               * fine programma C
+
+
+INITPB:
+        MOVE.B  #0,PCRB            * seleziona DDRB
+        MOVE.B  #$FF,PPRB          * porta B in output
+        MOVE.B  #$E4,PCRB          * handshake output su porta B
+        RTS
+
+
+SENDCH:
+WAITAK:
+        MOVE.B  PCRB,D0            * legge PIA_CRB
+        ANDI.B  #$80,D0            * controlla CRB7
+        BEQ     WAITAK             * attende che il ricevitore sia pronto / ACK precedente
+
+        MOVE.B  PPRB,D0            * lettura fittizia da PRB, pulizia flag handshake
+        MOVE.B  D1,PPRB            * scrive il byte sulla porta B
+        RTS
+
+        END     MAINC
+
+
+
+

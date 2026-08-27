@@ -1,0 +1,319 @@
+```c
+/*
+ * Fase 1:
+ * A riceve K messaggi da B e K messaggi da C.
+ * Ogni messaggio è composto da n caratteri.
+ * In questa fase sono ammesse sovrapposizioni.
+ *
+ * Fase 2:
+ * A riceve K messaggi totali da B e C.
+ * Ogni messaggio è composto da N caratteri.
+ * In questa fase non sono ammesse sovrapposizioni.
+ * Deve essere garantito che almeno un messaggio arrivi da B
+ * e almeno un messaggio arrivi da C.
+ * Quindi ogni nodo può inviare al massimo K-1 messaggi.
+ */
+
+
+/*  MAIN */
+
+main() {
+
+    SR = $2700;                 // maschero le interrupt
+
+    init_pia_AB();
+    init_pia_AC();
+
+    PHASE = 1;
+
+    SR = $2000;                 // abilito le interrupt
+
+    while (!done_flag) {
+        // ciclo solo per tenere attivo il processore
+    }
+
+    SR = $2700;                 // disabilito interrupt
+
+    while (true) {
+        // halt
+    }
+}
+
+
+/* ISR_AB */
+
+ISR_AB() {
+
+    if (PHASE == 1) {
+
+        if (intB == 0) {
+            allocB();
+            storeB();
+        }
+        else {
+            storeB();
+        }
+    }
+
+    if (PHASE == 2) {
+
+        pendingB = 1;
+
+        if (ACTIVE_SOURCE == 0) {
+
+            if (TAS(lock) == 0) {
+
+                if (ACTIVE_SOURCE == 0) {
+                    ACTIVE_SOURCE = 'B';
+                }
+
+                lock = 0;
+            }
+            else {
+                disableB();
+                return;
+            }
+        }
+
+        if (ACTIVE_SOURCE == 'B') {
+            pendingB = 0;
+            handle_message_P2('B');
+            return;
+        }
+        else {
+            disableB();
+            return;
+        }
+    }
+
+    return;
+}
+
+
+/* ISR_AC
+   Codice speculare a ISR_AB. */
+
+ISR_AC() {
+
+    if (PHASE == 1) {
+
+        if (intC == 0) {
+            allocC();
+            storeC();
+        }
+        else {
+            storeC();
+        }
+    }
+
+    if (PHASE == 2) {
+
+        pendingC = 1;
+
+        if (ACTIVE_SOURCE == 0) {
+
+            if (TAS(lock) == 0) {
+
+                if (ACTIVE_SOURCE == 0) {
+                    ACTIVE_SOURCE = 'C';
+                }
+
+                lock = 0;
+            }
+            else {
+                disableC();
+                return;
+            }
+        }
+
+        if (ACTIVE_SOURCE == 'C') {
+            pendingC = 0;
+            handle_message_P2('C');
+            return;
+        }
+        else {
+            disableC();
+            return;
+        }
+    }
+
+    return;
+}
+
+
+/* ALLOC B - FASE 1*/
+
+allocB() {
+
+    P1_started_B++;
+
+    slotB = next_slot_B;
+    next_slot_B++;
+
+    storeB();
+
+    return;
+}
+
+
+/* STORE B - FASE 1 */
+
+storeB() {
+
+    BufferB[slotB * n + intB] = PIA_AB_PRA;
+
+    intB++;
+
+    if (intB == n) {
+
+        intB = 0;
+        P1_completed_B++;
+
+        if (P1_completed_B == K) {
+
+            if (P1_completed_C == K) {
+
+                PHASE = 2;
+
+                enableC();
+
+                return;
+            }
+            else {
+                disableB();
+                return;
+            }
+        }
+    }
+
+    return;
+}
+
+
+/* ALLOC C - FASE 1
+   Codice speculare ad allocB. */
+
+allocC() {
+
+    P1_started_C++;
+
+    slotC = next_slot_C;
+    next_slot_C++;
+
+    storeC();
+
+    return;
+}
+
+
+/* STORE C - FASE 1 */
+
+storeC() {
+
+    BufferC[slotC * n + intC] = PIA_AC_PRA;
+
+    intC++;
+
+    if (intC == n) {
+
+        intC = 0;
+        P1_completed_C++;
+
+        if (P1_completed_C == K) {
+
+            if (P1_completed_B == K) {
+
+                PHASE = 2;
+
+                enableB();
+
+                return;
+            }
+            else {
+                disableC();
+                return;
+            }
+        }
+    }
+
+    return;
+}
+
+
+/* HANDLE MESSAGE PHASE 2 */
+
+handle_message_P2(source) {
+
+    if (intP2 == 0) {
+
+        slot = next_slot;
+
+        srcP2[slot] = source;
+
+        next_slot++;
+
+        if (source == 'B') {
+            int_B_P2++;
+        }
+        else {
+            int_C_P2++;
+        }
+
+        store_P2(source);
+    }
+    else {
+        store_P2(source);
+    }
+
+    return;
+}
+
+
+/* STORE PHASE 2 */
+
+store_P2(source) {
+
+    D1 = get_data_from(source);
+
+    BUFFER_P2[slot * N + intP2] = D1;
+
+    intP2++;
+
+    if (intP2 == N) {
+
+        intP2 = 0;
+
+        if (next_slot == K) {
+
+            done_flag = 1;
+
+            disableB();
+            disableC();
+
+            return;
+        }
+
+        else if (source == 'B' && int_B_P2 == K - 1) {
+
+            disableB();
+        }
+
+        else if (source == 'C' && int_C_P2 == K - 1) {
+
+            disableC();
+        }
+
+        ACTIVE_SOURCE = 0;
+
+        if (pendingB) {
+            enableB();
+        }
+
+        if (pendingC) {
+            enableC();
+        }
+    }
+
+    return;
+}
+

@@ -1,0 +1,48 @@
+00008200                                     1          ORG     $8200
+00008200                                     2  
+00008200  =00002006                          3  PPRB    EQU     $2006              * PIA_PRB, registro dati porta B
+00008200  =00002007                          4  PCRB    EQU     $2007              * PIA_CRB, registro controllo porta B
+00008200                                     5  
+00008200  =0000000B                          6  CHARB   EQU     $0B                * valore inviato da B
+00008200  =0000000A                          7  TOTB    EQU     10                 * K*N1 + (K-1)*N2 = 2*3 + 1*4
+00008200                                     8  
+00008200                                     9  
+00008200                                    10  MAINB:
+00008200  46FC 2700                         11          MOVE.W  #$2700,SR          * interrupt disabilitati, B trasmette in polling
+00008204                                    12  
+00008204  6100 0014                         13          BSR     INITPB             * inizializza PIA_B porta B in output
+00008208                                    14  
+00008208  3C3C 000A                         15          MOVE.W  #TOTB,D6           * numero totale caratteri/byte da inviare
+0000820C                                    16  
+0000820C                                    17  SENDLB:
+0000820C  123C 000B                         18          MOVE.B  #CHARB,D1          * byte da inviare = $0B
+00008210  6100 001C                         19          BSR     SENDCH             * invia un byte
+00008214  5346                              20          SUBQ.W  #1,D6
+00008216  66F4                              21          BNE     SENDLB
+00008218                                    22  
+00008218                                    23  ENDB:
+00008218  60FE                              24          BRA     ENDB               * fine programma B
+0000821A                                    25  
+0000821A                                    26  
+0000821A                                    27  INITPB:
+0000821A  11FC 0000 2007                    28          MOVE.B  #0,PCRB            * seleziona DDRB
+00008220  11FC 00FF 2006                    29          MOVE.B  #$FF,PPRB          * porta B in output
+00008226  11FC 00E4 2007                    30          MOVE.B  #$E4,PCRB          * handshake output su porta B
+0000822C  4E75                              31          RTS
+0000822E                                    32  
+0000822E                                    33  
+0000822E                                    34  SENDCH:
+0000822E                                    35  WAITAK:
+0000822E  1038 2007                         36          MOVE.B  PCRB,D0            * legge PIA_CRB
+00008232  0200 0080                         37          ANDI.B  #$80,D0            * controlla CRB7
+00008236  67F6                              38          BEQ     WAITAK             * attende che il ricevitore sia pronto / ACK precedente
+00008238                                    39  
+00008238  1038 2006                         40          MOVE.B  PPRB,D0            * lettura fittizia da PRB, pulizia flag handshake
+0000823C  11C1 2006                         41          MOVE.B  D1,PPRB            * scrive il byte sulla porta B
+00008240  4E75                              42          RTS
+00008242                                    43  
+00008242                                    44  
+00008242                                    45          END     MAINB
+
+No errors detected
+No warnings generated

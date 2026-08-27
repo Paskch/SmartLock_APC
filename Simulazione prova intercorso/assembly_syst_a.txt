@@ -1,0 +1,459 @@
+
+K               EQU     4
+N1              EQU     8           ; n caratteri fase 1
+N2              EQU     16          ; N caratteri fase 2
+
+PIA_AB_PRA      EQU     $2000
+PIA_AB_CRA      EQU     $2001
+
+PIA_AC_PRA      EQU     $2010
+PIA_AC_CRA      EQU     $2011
+
+
+; 
+; MAIN
+; 
+
+MAIN:
+        MOVE.W  #$2700,SR
+
+        BSR     INIT_PIA_AB
+        BSR     INIT_PIA_AC
+
+        MOVE.B  #1,PHASE
+
+        MOVE.W  #$2000,SR
+
+MAIN_LOOP:
+        TST.B   DONE_FLAG
+        BEQ     MAIN_LOOP
+
+        MOVE.W  #$2700,SR
+
+HALT:
+        BRA     HALT
+
+
+; 
+; INIT PIA
+; 
+
+INIT_PIA_AB:
+        MOVE.B  #$00,PIA_AB_CRA     ; seleziono DDRA
+        MOVE.B  #$00,PIA_AB_PRA     ; porta A in input
+        MOVE.B  #$25,PIA_AB_CRA     ; abilito interrupt su CA1
+        RTS
+
+INIT_PIA_AC:
+        MOVE.B  #$00,PIA_AC_CRA
+        MOVE.B  #$00,PIA_AC_PRA
+        MOVE.B  #$25,PIA_AC_CRA
+        RTS
+
+
+; 
+; ENABLE / DISABLE
+; 
+
+ENABLE_B:
+        MOVE.B  #$25,PIA_AB_CRA
+        RTS
+
+DISABLE_B:
+        MOVE.B  #$24,PIA_AB_CRA
+        RTS
+
+ENABLE_C:
+        MOVE.B  #$25,PIA_AC_CRA
+        RTS
+
+DISABLE_C:
+        MOVE.B  #$24,PIA_AC_CRA
+        RTS
+
+
+; 
+; ISR_AB
+; 
+
+ISR_AB:
+        MOVEM.L D0-D7/A0-A6,-(SP)
+
+        CMPI.B  #1,PHASE
+        BEQ     ISR_AB_PHASE1
+
+        CMPI.B  #2,PHASE
+        BEQ     ISR_AB_PHASE2
+
+        BRA     ISR_EXIT
+
+
+ISR_AB_PHASE1:
+        LEA     BUFFER_B,A0         ; buffer corrente
+        LEA     PIA_AB_PRA,A1       ; registro dati PIA
+        LEA     INT_B,A2
+        LEA     SLOT_B,A3
+        LEA     NEXT_SLOT_B,A4
+        LEA     P1_COMPLETED_B,A5
+        LEA     P1_COMPLETED_C,A6
+        MOVE.B  #'B',D7
+
+        BSR     HANDLE_MESSAGE_P1
+
+        BRA     ISR_EXIT
+
+
+ISR_AB_PHASE2:
+        MOVE.B  #1,PENDING_B
+
+        TST.B   ACTIVE_SOURCE
+        BNE     ISR_AB_CHECK_ACTIVE
+
+        TAS.B   LOCK                ; provo ad acquisire il lock
+        BMI     ISR_AB_LOCK_FAIL
+
+        TST.B   ACTIVE_SOURCE
+        BNE     ISR_AB_RELEASE_LOCK
+
+        MOVE.B  #'B',ACTIVE_SOURCE
+
+ISR_AB_RELEASE_LOCK:
+        CLR.B   LOCK
+        BRA     ISR_AB_CHECK_ACTIVE
+
+ISR_AB_LOCK_FAIL:
+        BSR     DISABLE_B
+        BRA     ISR_EXIT
+
+
+ISR_AB_CHECK_ACTIVE:
+        CMPI.B  #'B',ACTIVE_SOURCE
+        BNE     ISR_AB_NOT_ACTIVE
+
+        CLR.B   PENDING_B
+
+        LEA     BUFFER_P2,A0
+        LEA     PIA_AB_PRA,A1
+        MOVE.B  #'B',D7
+
+        BSR     HANDLE_MESSAGE_P2
+
+        BRA     ISR_EXIT
+
+
+ISR_AB_NOT_ACTIVE:
+        BSR     DISABLE_B
+        BRA     ISR_EXIT
+
+
+; 
+; ISR_AC
+; 
+
+ISR_AC:
+        MOVEM.L D0-D7/A0-A6,-(SP)
+
+        CMPI.B  #1,PHASE
+        BEQ     ISR_AC_PHASE1
+
+        CMPI.B  #2,PHASE
+        BEQ     ISR_AC_PHASE2
+
+        BRA     ISR_EXIT
+
+
+ISR_AC_PHASE1:
+        LEA     BUFFER_C,A0
+        LEA     PIA_AC_PRA,A1
+        LEA     INT_C,A2
+        LEA     SLOT_C,A3
+        LEA     NEXT_SLOT_C,A4
+        LEA     P1_COMPLETED_C,A5
+        LEA     P1_COMPLETED_B,A6
+        MOVE.B  #'C',D7
+
+        BSR     HANDLE_MESSAGE_P1
+
+        BRA     ISR_EXIT
+
+
+ISR_AC_PHASE2:
+        MOVE.B  #1,PENDING_C
+
+        TST.B   ACTIVE_SOURCE
+        BNE     ISR_AC_CHECK_ACTIVE
+
+        TAS.B   LOCK
+        BMI     ISR_AC_LOCK_FAIL
+
+        TST.B   ACTIVE_SOURCE
+        BNE     ISR_AC_RELEASE_LOCK
+
+        MOVE.B  #'C',ACTIVE_SOURCE
+
+ISR_AC_RELEASE_LOCK:
+        CLR.B   LOCK
+        BRA     ISR_AC_CHECK_ACTIVE
+
+ISR_AC_LOCK_FAIL:
+        BSR     DISABLE_C
+        BRA     ISR_EXIT
+
+
+ISR_AC_CHECK_ACTIVE:
+        CMPI.B  #'C',ACTIVE_SOURCE
+        BNE     ISR_AC_NOT_ACTIVE
+
+        CLR.B   PENDING_C
+
+        LEA     BUFFER_P2,A0
+        LEA     PIA_AC_PRA,A1
+        MOVE.B  #'C',D7
+
+        BSR     HANDLE_MESSAGE_P2
+
+        BRA     ISR_EXIT
+
+
+ISR_AC_NOT_ACTIVE:
+        BSR     DISABLE_C
+        BRA     ISR_EXIT
+
+
+; 
+; USCITA COMUNE ISR
+; 
+
+ISR_EXIT:
+        MOVEM.L (SP)+,D0-D7/A0-A6
+        RTE
+
+
+; 
+; HANDLE_MESSAGE_P1
+;
+; A0 = base buffer corrente
+; A1 = registro dati PIA corrente
+; A2 = indirizzo int corrente
+; A3 = indirizzo slot corrente
+; A4 = indirizzo next_slot corrente
+; A5 = indirizzo completed corrente
+; A6 = indirizzo completed altra sorgente
+; D7 = sorgente corrente
+; 
+
+HANDLE_MESSAGE_P1:
+        TST.W   (A2)
+        BNE     P1_STORE_CHAR
+
+        MOVE.W  (A4),D0             ; slot = next_slot
+        MOVE.W  D0,(A3)
+        ADDQ.W  #1,(A4)             ; next_slot++
+
+P1_STORE_CHAR:
+        MOVE.B  (A1),D0             ; leggo dalla PIA
+
+        MOVE.W  (A3),D1
+        MOVE.W  #N1,D3
+        MULU.W  D3,D1               ; slot * n
+
+        MOVE.W  (A2),D2
+        ADD.W   D2,D1               ; offset = slot*n + int
+
+        MOVE.B  D0,0(A0,D1.W)       ; salvo nel buffer
+
+        ADDQ.W  #1,(A2)             ; int++
+
+        MOVE.W  (A2),D2
+        CMPI.W  #N1,D2
+        BNE     P1_RETURN
+
+        CLR.W   (A2)                ; messaggio completato
+        ADDQ.W  #1,(A5)
+
+        MOVE.W  (A5),D2
+        CMPI.W  #K,D2
+        BNE     P1_RETURN
+
+        MOVE.W  (A6),D2
+        CMPI.W  #K,D2
+        BNE     P1_DISABLE_CURRENT
+
+        MOVE.B  #2,PHASE            ; fase 1 completata
+
+        BSR     ENABLE_B
+        BSR     ENABLE_C
+
+        RTS
+
+
+P1_DISABLE_CURRENT:
+        CMPI.B  #'B',D7
+        BNE     P1_DISABLE_C
+
+        BSR     DISABLE_B
+        RTS
+
+P1_DISABLE_C:
+        BSR     DISABLE_C
+        RTS
+
+
+P1_RETURN:
+        RTS
+
+
+; 
+; HANDLE_MESSAGE_P2
+;
+; A0 = base BUFFER_P2
+; A1 = registro dati PIA corrente
+; D7 = sorgente corrente
+; 
+
+HANDLE_MESSAGE_P2:
+        TST.W   INT_P2
+        BNE     P2_STORE
+
+        MOVE.W  NEXT_SLOT,SLOT      ; slot = next_slot
+
+        LEA     SRC_P2,A2
+        MOVE.W  SLOT,D1
+        MOVE.B  D7,0(A2,D1.W)       ; srcP2[slot] = sorgente
+
+        ADDQ.W  #1,NEXT_SLOT
+
+        CMPI.B  #'B',D7
+        BNE     P2_INC_C
+
+        ADDQ.W  #1,INT_B_P2
+        BRA     P2_STORE
+
+P2_INC_C:
+        ADDQ.W  #1,INT_C_P2
+
+
+P2_STORE:
+        BSR     STORE_P2
+        RTS
+
+
+; 
+; STORE_P2
+;
+; A0 = base BUFFER_P2
+; A1 = registro dati PIA corrente
+; D7 = sorgente corrente
+; 
+
+STORE_P2:
+        MOVE.B  (A1),D0             ; leggo dalla PIA
+
+        MOVE.W  SLOT,D1
+        MOVE.W  #N2,D3
+        MULU.W  D3,D1               ; slot * N
+
+        MOVE.W  INT_P2,D2
+        ADD.W   D2,D1               ; offset = slot*N + intP2
+
+        MOVE.B  D0,0(A0,D1.W)       ; salvo nel buffer comune
+
+        ADDQ.W  #1,INT_P2
+
+        MOVE.W  INT_P2,D2
+        CMPI.W  #N2,D2
+        BNE     P2_RETURN
+
+        CLR.W   INT_P2              ; messaggio completato
+
+        MOVE.W  NEXT_SLOT,D2
+        CMPI.W  #K,D2
+        BNE     P2_CHECK_LIMITS
+
+        MOVE.B  #1,DONE_FLAG
+
+        BSR     DISABLE_B
+        BSR     DISABLE_C
+
+        RTS
+
+
+P2_CHECK_LIMITS:
+        CMPI.B  #'B',D7
+        BNE     P2_CHECK_C
+
+        MOVE.W  INT_B_P2,D2
+        MOVE.W  #K-1,D3
+        CMP.W   D3,D2
+        BNE     P2_RELEASE_SOURCE
+
+        BSR     DISABLE_B
+        BRA     P2_RELEASE_SOURCE
+
+
+P2_CHECK_C:
+        MOVE.W  INT_C_P2,D2
+        MOVE.W  #K-1,D3
+        CMP.W   D3,D2
+        BNE     P2_RELEASE_SOURCE
+
+        BSR     DISABLE_C
+
+
+P2_RELEASE_SOURCE:
+        CLR.B   ACTIVE_SOURCE
+
+        TST.B   PENDING_B
+        BEQ     P2_SKIP_ENABLE_B
+
+        BSR     ENABLE_B
+
+P2_SKIP_ENABLE_B:
+        TST.B   PENDING_C
+        BEQ     P2_RETURN
+
+        BSR     ENABLE_C
+
+
+P2_RETURN:
+        RTS
+
+
+; 
+; VARIABILI GLOBALI
+; 
+
+PHASE:              DC.B    0
+DONE_FLAG:          DC.B    0
+LOCK:               DC.B    0
+ACTIVE_SOURCE:      DC.B    0
+
+PENDING_B:          DC.B    0
+PENDING_C:          DC.B    0
+
+                    EVEN
+
+INT_B:              DC.W    0
+INT_C:              DC.W    0
+
+SLOT_B:             DC.W    0
+SLOT_C:             DC.W    0
+
+NEXT_SLOT_B:        DC.W    0
+NEXT_SLOT_C:        DC.W    0
+
+P1_COMPLETED_B:     DC.W    0
+P1_COMPLETED_C:     DC.W    0
+
+INT_P2:             DC.W    0
+SLOT:               DC.W    0
+NEXT_SLOT:          DC.W    0
+
+INT_B_P2:           DC.W    0
+INT_C_P2:           DC.W    0
+
+BUFFER_B:           DS.B    K*N1
+BUFFER_C:           DS.B    K*N1
+
+BUFFER_P2:          DS.B    K*N2
+SRC_P2:             DS.B    K

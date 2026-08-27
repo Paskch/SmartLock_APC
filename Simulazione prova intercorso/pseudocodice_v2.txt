@@ -1,0 +1,275 @@
+
+main() {
+
+    SR = $2700;
+
+    init_pia_AB();
+    init_pia_AC();
+
+    PHASE = 1;
+
+    SR = $2000;
+
+    while (!done_flag) {
+    }
+
+    SR = $2700;
+
+    while (true) {
+    }
+}
+
+
+/* ISR_AB*/
+
+ISR_AB() {
+
+    if (PHASE == 1) {
+
+        A0 = &BufferB;          // buffer corrente
+        A1 = &PIA_AB_PRA;       // registro dati PIA
+        A2 = &intB;
+        A3 = &slotB;
+        A4 = &next_slot_B;
+        A5 = &P1_completed_B;
+        A6 = &P1_completed_C;
+        D7 = 'B';
+
+        handle_message_P1();
+
+        return;
+    }
+
+    if (PHASE == 2) {
+
+        pendingB = 1;
+
+        if (ACTIVE_SOURCE == 0) {
+
+            if (TAS(lock) == 0) {
+                if (ACTIVE_SOURCE == 0) {
+                    ACTIVE_SOURCE = 'B';
+                }
+
+                lock = 0;
+            }
+            else {
+                disableB();
+                return;
+            }
+        }
+
+        if (ACTIVE_SOURCE == 'B') {
+
+            pendingB = 0;
+
+            A0 = &BUFFER_P2;
+            A1 = &PIA_AB_PRA;
+            D7 = 'B';
+
+            handle_message_P2();
+
+            return;
+        }
+        else {
+            disableB();
+            return;
+        }
+    }
+
+    return;
+}
+
+
+/* ISR_AC */
+
+ISR_AC() {
+
+    if (PHASE == 1) {
+
+        A0 = &BufferC;
+        A1 = &PIA_AC_PRA;
+        A2 = &intC;
+        A3 = &slotC;
+        A4 = &next_slot_C;
+        A5 = &P1_completed_C;
+        A6 = &P1_completed_B;
+        D7 = 'C';
+
+        handle_message_P1();
+
+        return;
+    }
+
+    if (PHASE == 2) {
+
+        pendingC = 1;
+
+        if (ACTIVE_SOURCE == 0) {
+
+            if (TAS(lock) == 0) {
+                if (ACTIVE_SOURCE == 0) {
+                    ACTIVE_SOURCE = 'C';
+                }
+
+                lock = 0;
+            }
+            else {
+                disableC();
+                return;
+            }
+        }
+
+        if (ACTIVE_SOURCE == 'C') {
+
+            pendingC = 0;
+
+            A0 = &BUFFER_P2;
+            A1 = &PIA_AC_PRA;
+            D7 = 'C';
+
+            handle_message_P2();
+
+            return;
+        }
+        else {
+            disableC();
+            return;
+        }
+    }
+
+    return;
+}
+
+
+/*  HANDLE_MESSAGE_P1*/
+
+handle_message_P1() {
+
+    if ((A2) == 0) {
+        (A3) = (A4);            // slot = next_slot
+        (A4) = (A4) + 1;        // next_slot++
+    }
+
+    D0 = (A1);                  // leggo dalla PIA
+
+    D1 = (A3);
+    D1 = D1 * n;
+    D1 = D1 + (A2);             // offset = slot*n + int
+
+    (A0 + D1) = D0;             // salvo nel buffer
+
+    (A2) = (A2) + 1;
+
+    if ((A2) == n) {
+
+        (A2) = 0;
+        (A5) = (A5) + 1;
+
+        if ((A5) == K) {
+
+            if ((A6) == K) {
+
+                PHASE = 2;
+
+                enableB();
+                enableC();
+
+                return;
+            }
+            else {
+
+                if (D7 == 'B') {
+                    disableB();
+                }
+                else {
+                    disableC();
+                }
+
+                return;
+            }
+        }
+    }
+
+    return;
+}
+
+
+/* HANDLE_MESSAGE_P2 */
+
+handle_message_P2() {
+
+    if (intP2 == 0) {
+
+        slot = next_slot;
+
+        srcP2[slot] = D7;
+
+        next_slot++;
+
+        if (D7 == 'B') {
+            int_B_P2++;
+        }
+        else {
+            int_C_P2++;
+        }
+    }
+
+    store_P2();
+
+    return;
+}
+
+
+/* =========================
+   STORE_P2
+   ========================= */
+
+store_P2() {
+
+    D0 = (A1);                  // leggo dalla PIA
+
+    D1 = slot;
+    D1 = D1 * N;
+    D1 = D1 + intP2;            // offset = slot*N + intP2
+
+    (A0 + D1) = D0;             // salvo nel buffer comune
+
+    intP2++;
+
+    if (intP2 == N) {
+
+        intP2 = 0;
+
+        if (next_slot == K) {
+
+            done_flag = 1;
+
+            disableB();
+            disableC();
+
+            return;
+        }
+
+        else if (D7 == 'B' && int_B_P2 == K - 1) {
+            disableB();
+        }
+
+        else if (D7 == 'C' && int_C_P2 == K - 1) {
+            disableC();
+        }
+
+        ACTIVE_SOURCE = 0;
+
+        if (pendingB) {
+            enableB();
+        }
+
+        if (pendingC) {
+            enableC();
+        }
+    }
+
+    return;
+}
+

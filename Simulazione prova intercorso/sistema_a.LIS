@@ -1,0 +1,499 @@
+00008200                                     1          ORG     $8200
+00008200                                     2  
+00008200  =00000002                          3  K       EQU     2
+00008200  =00000003                          4  N1      EQU     3
+00008200  =00000004                          5  N2      EQU     4
+00008200                                     6  
+00008200  =00000000                          7  PIASEL  EQU     $00                * seleziona DDR della PIA
+00008200  =000000E5                          8  RXEN    EQU     $E5                * CRA ricevente con interrupt
+00008200  =000000E4                          9  RXDIS   EQU     $E4                * CRA ricevente senza interrupt
+00008200                                    10  
+00008200  =00002004                         11  ABPRA   EQU     $2004              * PIA_AB_PRA
+00008200  =00002005                         12  ABCRA   EQU     $2005              * PIA_AB_CRA
+00008200  =00002006                         13  ABPRB   EQU     $2006              * PIA_AB_PRB
+00008200  =00002007                         14  ABCRB   EQU     $2007              * PIA_AB_CRB
+00008200                                    15  
+00008200  =00002008                         16  ACPRA   EQU     $2008              * PIA_AC_PRA
+00008200  =00002009                         17  ACCRA   EQU     $2009              * PIA_AC_CRA
+00008200  =0000200A                         18  ACPRB   EQU     $200A              * PIA_AC_PRB
+00008200  =0000200B                         19  ACCRB   EQU     $200B              * PIA_AC_CRB
+00008200                                    20  
+00008200                                    21  
+00008200                                    22  MAIN:
+00008200  46FC 2700                         23          MOVE.W  #$2700,SR          * disabilitiamo interrupt durante init
+00008204                                    24  
+00008204  6100 0020                         25          BSR     INITAB             * INIT_PIA_AB
+00008208  6100 0034                         26          BSR     INITAC             * INIT_PIA_AC
+0000820C                                    27  
+0000820C  13FC 0001 00008000                28          MOVE.B  #1,PHASE           * PHASE = fase 1
+00008214                                    29  
+00008214  46FC 2000                         30          MOVE.W  #$2000,SR          * abilito interrupt con maschera interrupt a 0
+00008218                                    31  
+00008218                                    32  MLOOP:
+00008218  4A39 00008001                     33          TST.B   DONE               * DONE_FLAG
+0000821E  67F8                              34          BEQ     MLOOP              * MAIN_LOOP
+00008220                                    35  
+00008220  46FC 2700                         36          MOVE.W  #$2700,SR          * disabilito interrupt
+00008224                                    37  
+00008224                                    38  HALT:
+00008224  60FE                              39          BRA     HALT
+00008226                                    40  
+00008226                                    41  
+00008226                                    42  INITAB:
+00008226  11FC 0000 2005                    43          MOVE.B  #PIASEL,ABCRA
+0000822C  11FC 0000 2004                    44          MOVE.B  #$00,ABPRA
+00008232  11FC 00E5 2005                    45          MOVE.B  #RXEN,ABCRA
+00008238  1038 2004                         46          MOVE.B  ABPRA,D0
+0000823C  4E75                              47          RTS
+0000823E                                    48  
+0000823E                                    49  INITAC:
+0000823E  11FC 0000 2009                    50          MOVE.B  #PIASEL,ACCRA
+00008244  11FC 0000 2008                    51          MOVE.B  #$00,ACPRA
+0000824A  11FC 00E5 2009                    52          MOVE.B  #RXEN,ACCRA
+00008250  1038 2008                         53          MOVE.B  ACPRA,D0
+00008254  4E75                              54          RTS
+00008256                                    55  
+00008256                                    56  
+00008256                                    57  ENB:
+00008256  11FC 00E5 2005                    58          MOVE.B  #RXEN,ABCRA        * ENABLE_B, PIA_RX_EN, PIA_AB_CRA
+0000825C  4E75                              59          RTS
+0000825E                                    60  
+0000825E                                    61  DISB:
+0000825E  11FC 00E4 2005                    62          MOVE.B  #RXDIS,ABCRA       * DISABLE_B, PIA_RX_DIS, PIA_AB_CRA
+00008264  4E75                              63          RTS
+00008266                                    64  
+00008266                                    65  ENC:
+00008266  11FC 00E5 2009                    66          MOVE.B  #RXEN,ACCRA        * ENABLE_C, PIA_RX_EN, PIA_AC_CRA
+0000826C  4E75                              67          RTS
+0000826E                                    68  
+0000826E                                    69  DISC:
+0000826E  11FC 00E4 2009                    70          MOVE.B  #RXDIS,ACCRA       * DISABLE_C, PIA_RX_DIS, PIA_AC_CRA
+00008274  4E75                              71          RTS
+00008276                                    72  
+00008276                                    73  
+00008276                                    74  ISRAB:                             * ISR per gestire la PIA nella comunicazione con B
+00008276  48E7 FFFE                         75          MOVEM.L D0-D7/A0-A6,-(SP)  * Salviamo il contesto
+0000827A                                    76  
+0000827A  0C39 0001 00008000                77          CMPI.B  #1,PHASE
+00008282  6700 0012                         78          BEQ     ABP1               * Gestiamo ricezione messaggio da AB in fase 1
+00008286                                    79  
+00008286  0C39 0002 00008000                80          CMPI.B  #2,PHASE
+0000828E  6700 003C                         81          BEQ     ABP2               * Gestiamo ricezione messaggio da AB in fase 1
+00008292                                    82  
+00008292  6000 0172                         83          BRA     ISREXIT            * ISR_EXIT, per ripristinare il contesto e fare RTE dalla interrupt
+00008296                                    84  
+00008296                                    85  
+00008296                                    86  ABP1:                              * Salviamo prima le variabili nei registri del processore, così da avere un metodo generico per la gestione dei messaggi
+00008296  41F9 00008020                     87          LEA     BUFB,A0            * BUFFER_B -> A0
+0000829C  227C 00002004                     88          MOVEA.L #ABPRA,A1          * PIA_AB_PRA -> A1
+000082A2  45F9 00008006                     89          LEA     INTB,A2            * INT_B -> A2
+000082A8  47F9 0000800A                     90          LEA     SLOTB,A3           * SLOT_B -> A3
+000082AE  49F9 0000800E                     91          LEA     NXTB,A4            * NEXT_SLOT_B -> A4
+000082B4  4BF9 00008012                     92          LEA     CMPB1,A5           * P1_COMPLETED_B -> A5
+000082BA  4DF9 00008014                     93          LEA     CMPC1,A6           * P1_COMPLETED_C -> A6
+000082C0  1E3C 0042                         94          MOVE.B  #'B',D7
+000082C4                                    95  
+000082C4  6100 0146                         96          BSR     HMSG1              * HANDLE_MESSAGE_P1
+000082C8                                    97  
+000082C8  6000 013C                         98          BRA     ISREXIT            * ISR_EXIT
+000082CC                                    99  
+000082CC                                   100  
+000082CC                                   101  ABP2:
+000082CC  13FC 0001 00008004               102          MOVE.B  #1,PENB            * PENDING_B
+000082D4                                   103  
+000082D4  4A39 00008003                    104          TST.B   ACTSRC             * ACTIVE_SOURCE
+000082DA  6600 0030                        105          BNE     ABCHK              * ISR_AB_CHECK_ACTIVE
+000082DE                                   106  
+000082DE  4AF9 00008002                    107          TAS.B   LOCK
+000082E4  6B00 001E                        108          BMI     ABLKF              * ISR_AB_LOCK_FAIL
+000082E8                                   109  
+000082E8  4A39 00008003                    110          TST.B   ACTSRC             * ACTIVE_SOURCE
+000082EE  6600 000A                        111          BNE     ABREL              * ISR_AB_RELEASE_LOCK
+000082F2                                   112  
+000082F2  13FC 0042 00008003               113          MOVE.B  #'B',ACTSRC        * ACTIVE_SOURCE
+000082FA                                   114  
+000082FA                                   115  ABREL:
+000082FA  4239 00008002                    116          CLR.B   LOCK
+00008300  6000 000A                        117          BRA     ABCHK              * ISR_AB_CHECK_ACTIVE
+00008304                                   118  
+00008304                                   119  ABLKF:
+00008304  6100 FF58                        120          BSR     DISB               * DISABLE_B
+00008308  6000 00FC                        121          BRA     ISREXIT            * ISR_EXIT
+0000830C                                   122  
+0000830C                                   123  
+0000830C                                   124  ABCHK:
+0000830C  0C39 0042 00008003               125          CMPI.B  #'B',ACTSRC        * ACTIVE_SOURCE
+00008314  6600 0020                        126          BNE     ABNO               * ISR_AB_NOT_ACTIVE
+00008318                                   127  
+00008318  4239 00008004                    128          CLR.B   PENB               * PENDING_B
+0000831E                                   129  
+0000831E  41F9 0000802C                    130          LEA     BUFP2,A0           * BUFFER_P2
+00008324  227C 00002004                    131          MOVEA.L #ABPRA,A1          * PIA_AB_PRA
+0000832A  1E3C 0042                        132          MOVE.B  #'B',D7
+0000832E                                   133  
+0000832E  6100 01A4                        134          BSR     HMSG2              * HANDLE_MESSAGE_P2
+00008332                                   135  
+00008332  6000 00D2                        136          BRA     ISREXIT            * ISR_EXIT
+00008336                                   137  
+00008336                                   138  
+00008336                                   139  ABNO:
+00008336  6100 FF26                        140          BSR     DISB               * DISABLE_B
+0000833A  6000 00CA                        141          BRA     ISREXIT            * ISR_EXIT
+0000833E                                   142  
+0000833E                                   143  
+0000833E                                   144  ISRAC:
+0000833E  48E7 FFFE                        145          MOVEM.L D0-D7/A0-A6,-(SP)
+00008342                                   146  
+00008342  0C39 0001 00008000               147          CMPI.B  #1,PHASE
+0000834A  6700 0012                        148          BEQ     ACP1               * ISR_AC_PHASE1
+0000834E                                   149  
+0000834E  0C39 0002 00008000               150          CMPI.B  #2,PHASE
+00008356  6700 003C                        151          BEQ     ACP2               * ISR_AC_PHASE2
+0000835A                                   152  
+0000835A  6000 00AA                        153          BRA     ISREXIT            * ISR_EXIT
+0000835E                                   154  
+0000835E                                   155  
+0000835E                                   156  ACP1:
+0000835E  41F9 00008026                    157          LEA     BUFC,A0            * BUFFER_C
+00008364  227C 00002008                    158          MOVEA.L #ACPRA,A1          * PIA_AC_PRA
+0000836A  45F9 00008008                    159          LEA     INTC,A2            * INT_C
+00008370  47F9 0000800C                    160          LEA     SLOTC,A3           * SLOT_C
+00008376  49F9 00008010                    161          LEA     NXTC,A4            * NEXT_SLOT_C
+0000837C  4BF9 00008014                    162          LEA     CMPC1,A5           * P1_COMPLETED_C
+00008382  4DF9 00008012                    163          LEA     CMPB1,A6           * P1_COMPLETED_B
+00008388  1E3C 0043                        164          MOVE.B  #'C',D7
+0000838C                                   165  
+0000838C  6100 007E                        166          BSR     HMSG1              * HANDLE_MESSAGE_P1
+00008390                                   167  
+00008390  6000 0074                        168          BRA     ISREXIT            * ISR_EXIT
+00008394                                   169  
+00008394                                   170  
+00008394                                   171  ACP2:
+00008394  13FC 0001 00008005               172          MOVE.B  #1,PENC            * PENDING_C
+0000839C                                   173  
+0000839C  4A39 00008003                    174          TST.B   ACTSRC             * ACTIVE_SOURCE
+000083A2  6600 0030                        175          BNE     ACCHK              * ISR_AC_CHECK_ACTIVE
+000083A6                                   176  
+000083A6  4AF9 00008002                    177          TAS.B   LOCK
+000083AC  6B00 001E                        178          BMI     ACLKF              * ISR_AC_LOCK_FAIL
+000083B0                                   179  
+000083B0  4A39 00008003                    180          TST.B   ACTSRC             * ACTIVE_SOURCE
+000083B6  6600 000A                        181          BNE     ACREL              * ISR_AC_RELEASE_LOCK
+000083BA                                   182  
+000083BA  13FC 0043 00008003               183          MOVE.B  #'C',ACTSRC        * ACTIVE_SOURCE
+000083C2                                   184  
+000083C2                                   185  ACREL:
+000083C2  4239 00008002                    186          CLR.B   LOCK
+000083C8  6000 000A                        187          BRA     ACCHK              * ISR_AC_CHECK_ACTIVE
+000083CC                                   188  
+000083CC                                   189  ACLKF:
+000083CC  6100 FEA0                        190          BSR     DISC               * DISABLE_C
+000083D0  6000 0034                        191          BRA     ISREXIT            * ISR_EXIT
+000083D4                                   192  
+000083D4                                   193  
+000083D4                                   194  ACCHK:
+000083D4  0C39 0043 00008003               195          CMPI.B  #'C',ACTSRC        * ACTIVE_SOURCE
+000083DC  6600 0020                        196          BNE     ACNO               * ISR_AC_NOT_ACTIVE
+000083E0                                   197  
+000083E0  4239 00008005                    198          CLR.B   PENC               * PENDING_C
+000083E6                                   199  
+000083E6  41F9 0000802C                    200          LEA     BUFP2,A0           * BUFFER_P2
+000083EC  227C 00002008                    201          MOVEA.L #ACPRA,A1          * PIA_AC_PRA
+000083F2  1E3C 0043                        202          MOVE.B  #'C',D7
+000083F6                                   203  
+000083F6  6100 00DC                        204          BSR     HMSG2              * HANDLE_MESSAGE_P2
+000083FA                                   205  
+000083FA  6000 000A                        206          BRA     ISREXIT            * ISR_EXIT
+000083FE                                   207  
+000083FE                                   208  
+000083FE                                   209  ACNO:
+000083FE  6100 FE6E                        210          BSR     DISC               * DISABLE_C
+00008402  6000 0002                        211          BRA     ISREXIT            * ISR_EXIT
+00008406                                   212  
+00008406                                   213  
+00008406                                   214  ISREXIT:
+00008406  4CDF 7FFF                        215          MOVEM.L (SP)+,D0-D7/A0-A6
+0000840A  4E73                             216          RTE
+0000840C                                   217  
+0000840C                                   218  
+0000840C                                   219  
+0000840C                                   220                                     * BUFFER_X -> A0
+0000840C                                   221                                     * PIA_AX_PRA -> A1
+0000840C                                   222                                     * INT_X -> A2
+0000840C                                   223                                     * SLOT_X -> A3
+0000840C                                   224                                     * NEXT_SLOT_X -> A4
+0000840C                                   225                                     * P1_COMPLETED_X -> A5
+0000840C                                   226                                     * P1_COMPLETED_Y -> A6
+0000840C                                   227  
+0000840C                                   228  HMSG1:
+0000840C  3015                             229          MOVE.W  (A5),D0            * controllo se la sorgente corrente ha gia' completato K messaggi in fase 1
+0000840E  0C40 0002                        230          CMPI.W  #K,D0
+00008412  6600 0026                        231          BNE     H1OK               * se non ha completato K messaggi posso leggere la PIA
+00008416                                   232  
+00008416  0C07 0042                        233          CMPI.B  #'B',D7            * se arrivo qui NON devo leggere (A1), altrimenti brucio il carattere gia' arrivato
+0000841A  6600 0010                        234          BNE     H1FULLC
+0000841E                                   235  
+0000841E  13FC 0001 00008004               236          MOVE.B  #1,PENB            * B ha un carattere pending che andra' gestito in fase 2
+00008426  6100 FE36                        237          BSR     DISB               * disabilito solo la interrupt, senza leggere ABPRA
+0000842A  4E75                             238          RTS
+0000842C                                   239  
+0000842C                                   240  H1FULLC:
+0000842C  13FC 0001 00008005               241          MOVE.B  #1,PENC            * C ha un carattere pending che andra' gestito in fase 2
+00008434  6100 FE38                        242          BSR     DISC               * disabilito solo la interrupt, senza leggere ACPRA
+00008438  4E75                             243          RTS
+0000843A                                   244  
+0000843A                                   245  H1OK:
+0000843A  4A52                             246          TST.W   (A2)               * if(cntX == 0) bisogna allocare un nuovo messaggio e incrmentare il campo slotX, altrimenti continuare con lo store del messaggio    
+0000843C  6600 0008                        247          BNE     P1STORE            * P1_STORE_CHAR store
+00008440                                   248  
+00008440  3014                             249          MOVE.W  (A4),D0            * slot = next_slot 
+00008442  3680                             250          MOVE.W  D0,(A3)
+00008444  5254                             251          ADDQ.W  #1,(A4)
+00008446                                   252  
+00008446                                   253  P1STORE:
+00008446  1011                             254          MOVE.B  (A1),D0            * lettura carattere dalla PIA
+00008448                                   255  
+00008448  3213                             256          MOVE.W  (A3),D1            * D1 = slot
+0000844A  363C 0003                        257          MOVE.W  #N1,D3
+0000844E  C2C3                             258          MULU.W  D3,D1              * D1 = slot * N1
+00008450                                   259  
+00008450  3412                             260          MOVE.W  (A2),D2            * D2 = indice carattere nel messaggio
+00008452  D242                             261          ADD.W   D2,D1              * offset = slot*N1 + indice
+00008454                                   262  
+00008454  1180 1000                        263          MOVE.B  D0,0(A0,D1.W)      * salva carattere nel buffer
+00008458                                   264  
+00008458  5252                             265          ADDQ.W  #1,(A2)            * incrementa indice carattere
+0000845A                                   266  
+0000845A  3412                             267          MOVE.W  (A2),D2            * verifichiamo se abbiamo ricevuto l'ultimo carattere (cntX=N1)
+0000845C  0C42 0003                        268          CMPI.W  #N1,D2  
+00008460  6600 0070                        269          BNE     P1RET              * P1_RETURN
+00008464                                   270  
+00008464  40C5                             271          MOVE.W  SR,D5              * inizio zona critica breve sul completamento del messaggio
+00008466  46FC 2700                        272          MOVE.W  #$2700,SR          * blocco momentaneamente le interrupt solo mentre aggiorno i contatori globali
+0000846A                                   273  
+0000846A  4252                             274          CLR.W   (A2)               * messaggio completato
+0000846C  5255                             275          ADDQ.W  #1,(A5)            * incrementiamo messaggi completati sorgente corrente
+0000846E                                   276  
+0000846E  3415                             277          MOVE.W  (A5),D2            * verifichiamo che il numero di messaggi sia uguale a K, quindi abbiamo completato l'ultimo messaggio della fase 1
+00008470  0C42 0002                        278          CMPI.W  #K,D2
+00008474  6600 0058                        279          BNE     P1RETC             * P1_RETURN, ma ripristinando prima SR
+00008478                                   280  
+00008478  3416                             281          MOVE.W  (A6),D2
+0000847A  0C42 0002                        282          CMPI.W  #K,D2
+0000847E  6600 0036                        283          BNE     P1DIS              * P1_DISABLE_CURRENT
+00008482                                   284  
+00008482  4239 00008003                    285          CLR.B   ACTSRC             * ACTIVE_SOURCE
+00008488  6000 000E                        286          BRA     P1NOPEN            * non azzeriamo PENB/PENC perche' possono contenere un carattere gia' pendente per la fase 2
+0000848C  4239 00008004                    287          CLR.B   PENB               * PENDING_B
+00008492  4239 00008005                    288          CLR.B   PENC               * PENDING_C
+00008498                                   289  P1NOPEN:
+00008498  4239 00008002                    290          CLR.B   LOCK
+0000849E                                   291  
+0000849E  13FC 0002 00008000               292          MOVE.B  #2,PHASE
+000084A6                                   293  
+000084A6  6100 FDAE                        294          BSR     ENB                * ENABLE_B
+000084AA  6100 FDBA                        295          BSR     ENC                * ENABLE_C
+000084AE                                   296  
+000084AE  6100 0120                        297          BSR     SVCPEN             * se un carattere era gia' pending, lo servo ora senza aspettare una nuova interrupt
+000084B2                                   298  
+000084B2  46C5                             299          MOVE.W  D5,SR              * fine zona critica breve, ripristino SR precedente
+000084B4  4E75                             300          RTS
+000084B6                                   301  
+000084B6                                   302  
+000084B6                                   303  P1DIS:
+000084B6  0C07 0042                        304          CMPI.B  #'B',D7
+000084BA  6600 000A                        305          BNE     P1DISC             * P1_DISABLE_C
+000084BE                                   306  
+000084BE  6100 FD9E                        307          BSR     DISB               * DISABLE_B
+000084C2  46C5                             308          MOVE.W  D5,SR              * ripristino SR prima di uscire dalla zona critica
+000084C4  4E75                             309          RTS
+000084C6                                   310  
+000084C6                                   311  P1DISC:
+000084C6  6100 FDA6                        312          BSR     DISC               * DISABLE_C
+000084CA  46C5                             313          MOVE.W  D5,SR              * ripristino SR prima di uscire dalla zona critica
+000084CC  4E75                             314          RTS
+000084CE                                   315  
+000084CE                                   316  
+000084CE                                   317  P1RETC:
+000084CE  46C5                             318          MOVE.W  D5,SR              * ripristino SR prima di uscire dalla zona critica
+000084D0  4E75                             319          RTS
+000084D2                                   320  
+000084D2                                   321  
+000084D2                                   322  P1RET:
+000084D2  4E75                             323          RTS
+000084D4                                   324  
+000084D4                                   325  
+000084D4                                   326  HMSG2:
+000084D4  4A79 00008016                    327          TST.W   INTP2              * INT_P2
+000084DA  6600 003A                        328          BNE     P2STORE            * P2_STORE
+000084DE                                   329  
+000084DE  33F9 0000801A 00008018           330          MOVE.W  NXT,SLOT           * NEXT_SLOT, SLOT
+000084E8                                   331  
+000084E8  45F9 00008034                    332          LEA     SRCP2,A2           * SRC_P2
+000084EE  3239 00008018                    333          MOVE.W  SLOT,D1
+000084F4  1587 1000                        334          MOVE.B  D7,0(A2,D1.W)      * salva sorgente del messaggio
+000084F8                                   335  
+000084F8  5279 0000801A                    336          ADDQ.W  #1,NXT             * NEXT_SLOT
+000084FE                                   337  
+000084FE  0C07 0042                        338          CMPI.B  #'B',D7
+00008502  6600 000C                        339          BNE     P2INCC             * P2_INC_C
+00008506                                   340  
+00008506  5279 0000801C                    341          ADDQ.W  #1,INTB2           * INT_B_P2
+0000850C  6000 0008                        342          BRA     P2STORE            * P2_STORE
+00008510                                   343  
+00008510                                   344  P2INCC:
+00008510  5279 0000801E                    345          ADDQ.W  #1,INTC2           * INT_C_P2
+00008516                                   346  
+00008516                                   347  
+00008516                                   348  P2STORE:
+00008516  6100 0004                        349          BSR     STORP2             * STORE_P2
+0000851A  4E75                             350          RTS
+0000851C                                   351  
+0000851C                                   352  
+0000851C                                   353  STORP2:
+0000851C  1011                             354          MOVE.B  (A1),D0            * lettura carattere dalla PIA
+0000851E                                   355  
+0000851E  3239 00008018                    356          MOVE.W  SLOT,D1
+00008524  363C 0004                        357          MOVE.W  #N2,D3
+00008528  C2C3                             358          MULU.W  D3,D1              * D1 = slot * N2
+0000852A                                   359  
+0000852A  3439 00008016                    360          MOVE.W  INTP2,D2           * INT_P2
+00008530  D242                             361          ADD.W   D2,D1              * offset = slot*N2 + indice
+00008532                                   362  
+00008532  1180 1000                        363          MOVE.B  D0,0(A0,D1.W)
+00008536                                   364  
+00008536  5279 00008016                    365          ADDQ.W  #1,INTP2           * INT_P2
+0000853C                                   366  
+0000853C  3439 00008016                    367          MOVE.W  INTP2,D2           * INT_P2
+00008542  0C42 0004                        368          CMPI.W  #N2,D2
+00008546  6600 0086                        369          BNE     P2RET              * P2_RETURN
+0000854A                                   370  
+0000854A  4279 00008016                    371          CLR.W   INTP2              * INT_P2
+00008550                                   372  
+00008550  3439 0000801A                    373          MOVE.W  NXT,D2             * NEXT_SLOT
+00008556  0C42 0002                        374          CMPI.W  #K,D2
+0000855A  6600 0014                        375          BNE     P2LIM              * P2_CHECK_LIMITS
+0000855E                                   376  
+0000855E  13FC 0001 00008001               377          MOVE.B  #1,DONE            * DONE_FLAG
+00008566                                   378  
+00008566  6100 FCF6                        379          BSR     DISB               * DISABLE_B
+0000856A  6100 FD02                        380          BSR     DISC               * DISABLE_C
+0000856E                                   381  
+0000856E  4E75                             382          RTS
+00008570                                   383  
+00008570                                   384  
+00008570                                   385  P2LIM:
+00008570  0C07 0042                        386          CMPI.B  #'B',D7
+00008574  6600 001A                        387          BNE     P2CHKC             * P2_CHECK_C
+00008578                                   388  
+00008578  3439 0000801C                    389          MOVE.W  INTB2,D2           * INT_B_P2
+0000857E  363C 0001                        390          MOVE.W  #(K-1),D3
+00008582  B443                             391          CMP.W   D3,D2
+00008584  6600 001E                        392          BNE     P2REL              * P2_RELEASE_SOURCE
+00008588                                   393  
+00008588  6100 FCD4                        394          BSR     DISB               * DISABLE_B
+0000858C  6000 0016                        395          BRA     P2REL              * P2_RELEASE_SOURCE
+00008590                                   396  
+00008590                                   397  
+00008590                                   398  P2CHKC:
+00008590  3439 0000801E                    399          MOVE.W  INTC2,D2           * INT_C_P2
+00008596  363C 0001                        400          MOVE.W  #(K-1),D3
+0000859A  B443                             401          CMP.W   D3,D2
+0000859C  6600 0006                        402          BNE     P2REL              * P2_RELEASE_SOURCE
+000085A0                                   403  
+000085A0  6100 FCCC                        404          BSR     DISC               * DISABLE_C
+000085A4                                   405  
+000085A4                                   406  
+000085A4                                   407  P2REL:
+000085A4  4239 00008003                    408          CLR.B   ACTSRC             * ACTIVE_SOURCE
+000085AA  6100 0024                        409          BSR     SVCPEN             * se ho una sorgente pending non mi limito a riabilitarla, leggo direttamente il byte pendente
+000085AE  6000 001E                        410          BRA     P2RET              * evito di usare la vecchia logica che riabilitava soltanto la interrupt
+000085B2                                   411  
+000085B2  4A39 00008004                    412          TST.B   PENB               * PENDING_B
+000085B8  6700 0006                        413          BEQ     P2SKB              * P2_SKIP_ENABLE_B
+000085BC                                   414  
+000085BC  6100 FC98                        415          BSR     ENB                * ENABLE_B
+000085C0                                   416  
+000085C0                                   417  P2SKB:
+000085C0  4A39 00008005                    418          TST.B   PENC               * PENDING_C
+000085C6  6700 0006                        419          BEQ     P2RET              * P2_RETURN
+000085CA                                   420  
+000085CA  6100 FC9A                        421          BSR     ENC                * ENABLE_C
+000085CE                                   422  
+000085CE                                   423  
+000085CE                                   424  P2RET:
+000085CE  4E75                             425          RTS
+000085D0                                   426  
+000085D0                                   427  
+000085D0                                   428  SVCPEN:
+000085D0  4A39 00008004                    429          TST.B   PENB               * verifico se B ha un carattere pending gia' arrivato ma non ancora letto
+000085D6  6700 002A                        430          BEQ     SVCPENC
+000085DA                                   431  
+000085DA  4239 00008004                    432          CLR.B   PENB               * consumo ora il pending di B
+000085E0  13FC 0042 00008003               433          MOVE.B  #'B',ACTSRC        * imposto B come sorgente attiva in fase 2
+000085E8                                   434  
+000085E8  41F9 0000802C                    435          LEA     BUFP2,A0           * BUFFER_P2
+000085EE  227C 00002004                    436          MOVEA.L #ABPRA,A1          * PIA_AB_PRA
+000085F4  1E3C 0042                        437          MOVE.B  #'B',D7
+000085F8                                   438  
+000085F8  6100 FEDA                        439          BSR     HMSG2              * leggo ABPRA e quindi libero l'handshake del sistema B
+000085FC  6100 FC58                        440          BSR     ENB                * riabilito B per i caratteri successivi del messaggio
+00008600  4E75                             441          RTS
+00008602                                   442  
+00008602                                   443  SVCPENC:
+00008602  4A39 00008005                    444          TST.B   PENC               * verifico se C ha un carattere pending gia' arrivato ma non ancora letto
+00008608  6700 0028                        445          BEQ     SVCRET
+0000860C                                   446  
+0000860C  4239 00008005                    447          CLR.B   PENC               * consumo ora il pending di C
+00008612  13FC 0043 00008003               448          MOVE.B  #'C',ACTSRC        * imposto C come sorgente attiva in fase 2
+0000861A                                   449  
+0000861A  41F9 0000802C                    450          LEA     BUFP2,A0           * BUFFER_P2
+00008620  227C 00002008                    451          MOVEA.L #ACPRA,A1          * PIA_AC_PRA
+00008626  1E3C 0043                        452          MOVE.B  #'C',D7
+0000862A                                   453  
+0000862A  6100 FEA8                        454          BSR     HMSG2              * leggo ACPRA e quindi libero l'handshake del sistema C
+0000862E  6100 FC36                        455          BSR     ENC                * riabilito C per i caratteri successivi del messaggio
+00008632                                   456  
+00008632                                   457  SVCRET:
+00008632  4E75                             458          RTS
+00008634                                   459  
+00008634                                   460  
+00008000                                   461          ORG     $8000
+00008000                                   462  
+00008000  00                               463  PHASE:  DC.B    0                  * PHASE, 1 = fase 1, 2 = fase 2
+00008001  00                               464  DONE:   DC.B    0                  * DONE_FLAG, 1 = elaborazione terminata
+00008002  00                               465  LOCK:   DC.B    0                  * LOCK, usato con TAS in fase 2
+00008003  00                               466  ACTSRC: DC.B    0                  * ACTIVE_SOURCE, 0, 'B' oppure 'C'
+00008004                                   467  
+00008004  00                               468  PENB:   DC.B    0                  * PENDING_B
+00008005  00                               469  PENC:   DC.B    0                  * PENDING_C
+00008006                                   470  
+00008006  0000                             471  INTB:   DC.W    0                  * INT_B, caratteri ricevuti nel messaggio corrente da B, fase 1
+00008008  0000                             472  INTC:   DC.W    0                  * INT_C, caratteri ricevuti nel messaggio corrente da C, fase 1
+0000800A                                   473  
+0000800A  0000                             474  SLOTB:  DC.W    0                  * SLOT_B
+0000800C  0000                             475  SLOTC:  DC.W    0                  * SLOT_C
+0000800E                                   476  
+0000800E  0000                             477  NXTB:   DC.W    0                  * NEXT_SLOT_B
+00008010  0000                             478  NXTC:   DC.W    0                  * NEXT_SLOT_C
+00008012                                   479  
+00008012  0000                             480  CMPB1:  DC.W    0                  * P1_COMPLETED_B, messaggi fase 1 completati da B
+00008014  0000                             481  CMPC1:  DC.W    0                  * P1_COMPLETED_C, messaggi fase 1 completati da C
+00008016                                   482  
+00008016  0000                             483  INTP2:  DC.W    0                  * INT_P2, caratteri ricevuti nel messaggio corrente di fase 2
+00008018  0000                             484  SLOT:   DC.W    0                  * SLOT, slot corrente fase 2
+0000801A  0000                             485  NXT:    DC.W    0                  * NEXT_SLOT, prossimo slot libero fase 2
+0000801C                                   486  
+0000801C  0000                             487  INTB2:  DC.W    0                  * INT_B_P2, messaggi fase 2 ricevuti da B
+0000801E  0000                             488  INTC2:  DC.W    0                  * INT_C_P2, messaggi fase 2 ricevuti da C
+00008020                                   489  
+00008020                                   490  BUFB:   DS.B    6                  * BUFFER_B, K*N1 = 2*3, buffer fase 1 da B
+00008026                                   491  BUFC:   DS.B    6                  * BUFFER_C, K*N1 = 2*3, buffer fase 1 da C
+0000802C                                   492  
+0000802C                                   493  BUFP2:  DS.B    8                  * BUFFER_P2, K*N2 = 2*4, buffer comune fase 2
+00008034                                   494  SRCP2:  DS.B    2                  * SRC_P2, K = 2, sorgente di ciascun messaggio fase 2
+00008036                                   495  
+00008036                                   496          END     MAIN
+
+No errors detected
+No warnings generated
